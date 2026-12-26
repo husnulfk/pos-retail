@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	go_ora "github.com/sijms/go-ora/v2"
 )
 
 type Store interface {
@@ -211,7 +212,7 @@ func (s *OracleStore) Checkout(ctx context.Context, idempotencyKey string, cashi
 		idempotencyKey, req.ShiftID, cashierID, req.PaymentMethod,
 		req.PaidAmount, req.DiscountAmount, req.Notes, string(itemsJSON),
 		sql.Out{Dest: &res.TransactionID},
-		sql.Out{Dest: &res.ReceiptNo},
+		go_ora.Out{Dest: &res.ReceiptNo, Size: 64},
 		sql.Out{Dest: &res.SubtotalAmount},
 		sql.Out{Dest: &res.TaxAmount},
 		sql.Out{Dest: &res.RoundingAmount},

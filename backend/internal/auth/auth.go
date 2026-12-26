@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jmoiron/sqlx"
+	go_ora "github.com/sijms/go-ora/v2"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -63,13 +65,14 @@ func (s *OracleStore) GetUserByUsername(ctx context.Context, username string) (U
 		id, isActive, found       int64
 		fullName, passHash, role  string
 	)
+	// go-ora requires explicit Size on string OUT params to avoid ORA-06502 buffer too small.
 	_, err := s.db.ExecContext(ctx,
 		`BEGIN sp_auth_get_user(:1, :2, :3, :4, :5, :6, :7); END;`,
 		username,
 		sql.Out{Dest: &id},
-		sql.Out{Dest: &fullName},
-		sql.Out{Dest: &passHash},
-		sql.Out{Dest: &role},
+		go_ora.Out{Dest: &fullName, Size: 255},
+		go_ora.Out{Dest: &passHash, Size: 255},
+		go_ora.Out{Dest: &role, Size: 50},
 		sql.Out{Dest: &isActive},
 		sql.Out{Dest: &found},
 	)
@@ -206,6 +209,7 @@ func (h *Handler) Login(c *gin.Context) {
 			})
 			return
 		}
+		slog.Error("auth login lookup failed", "username", req.Username, "err", err)
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{"code": "AUTH_ERROR", "message": "gagal memverifikasi akun"},
 		})

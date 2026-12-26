@@ -14,16 +14,16 @@
 SET DEFINE OFF;
 
 -- =============================================================================
--- 1. SEED USERS (Password dev: "password123", PIN dev: "123456" — ganti di Go)
+-- 1. SEED USERS (Password dev: "password123", PIN dev: "123456" — bcrypt cost 10)
 -- =============================================================================
 INSERT INTO users (username, full_name, password_hash, pin_hash, role, is_active)
-VALUES ('admin', 'Budi Santoso (Admin)', '$2a$10$dummyhashadminplaceholder00000000000000000000000000000', '$2a$10$dummypinhash123456placeholder00000000000000000000000', 'ADMIN', 1);
+VALUES ('admin', 'Budi Santoso (Admin)', '$2a$10$7rC02T.fWo6aeMqGNg1lwu8l0W1BYC8iPywsJE9s1tRGnDzLcz8le', '$2a$10$1066A3LwSKHxXbqsgPf/1ucX.FokT/JRbyc7YK4BfnSYrSp.G.QTi', 'ADMIN', 1);
 
 INSERT INTO users (username, full_name, password_hash, pin_hash, role, is_active)
-VALUES ('spv01', 'Siti Rahma (Supervisor)', '$2a$10$dummyhashspvplaceholder0000000000000000000000000000000', '$2a$10$dummypinhash123456placeholder00000000000000000000000', 'SUPERVISOR', 1);
+VALUES ('spv01', 'Siti Rahma (Supervisor)', '$2a$10$7rC02T.fWo6aeMqGNg1lwu8l0W1BYC8iPywsJE9s1tRGnDzLcz8le', '$2a$10$1066A3LwSKHxXbqsgPf/1ucX.FokT/JRbyc7YK4BfnSYrSp.G.QTi', 'SUPERVISOR', 1);
 
 INSERT INTO users (username, full_name, password_hash, pin_hash, role, is_active)
-VALUES ('kasir01', 'Andi Pratama (Kasir 1)', '$2a$10$dummyhashkasirplaceholder00000000000000000000000000000', '$2a$10$dummypinhash123456placeholder00000000000000000000000', 'CASHIER', 1);
+VALUES ('kasir01', 'Andi Pratama (Kasir 1)', '$2a$10$7rC02T.fWo6aeMqGNg1lwu8l0W1BYC8iPywsJE9s1tRGnDzLcz8le', '$2a$10$1066A3LwSKHxXbqsgPf/1ucX.FokT/JRbyc7YK4BfnSYrSp.G.QTi', 'CASHIER', 1);
 
 -- =============================================================================
 -- 2. SEED CATEGORIES

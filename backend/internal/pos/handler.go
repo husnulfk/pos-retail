@@ -2,6 +2,7 @@ package pos
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -254,6 +255,7 @@ func writeErr(c *gin.Context, err error) {
 	case errors.Is(err, ErrInvalidMovement):
 		c.JSON(http.StatusBadRequest, errBody("INVALID_MOVEMENT", err.Error()))
 	default:
+		slog.Error("pos handler internal error", "err", err)
 		c.JSON(http.StatusInternalServerError, errBody("INTERNAL_ERROR", "terjadi kesalahan pada server"))
 	}
 }
