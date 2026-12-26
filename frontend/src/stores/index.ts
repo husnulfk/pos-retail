@@ -1,2 +1,9 @@
 export { useAuthStore, type AuthUser, type UserRole } from './useAuthStore'
-export { useCartStore, type CartItem } from './useCartStore'
+export {
+  calcCartTotals,
+  formatIDR,
+  useCartStore,
+  type CartItem,
+  type CartTotals,
+  type HeldCart,
+} from './useCartStore'
