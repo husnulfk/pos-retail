@@ -28,7 +28,7 @@ func TestHealthEndpoint(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			r := NewRouter(stubPinger{err: tc.pingErr})
+			r := NewRouter(stubPinger{err: tc.pingErr}, nil, nil)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
 			rec := httptest.NewRecorder()
 			r.ServeHTTP(rec, req)

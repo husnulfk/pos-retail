@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
+	"pos-retail/backend/internal/auth"
 	"pos-retail/backend/internal/db"
 	"pos-retail/backend/internal/server"
 )
@@ -20,6 +22,18 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	ttlHours := 12
+	if raw := os.Getenv("JWT_TTL_HOURS"); raw != "" {
+		if h, err := strconv.Atoi(raw); err == nil && h > 0 {
+			ttlHours = h
+		}
+	}
+	tokens, err := auth.NewTokenManager(os.Getenv("JWT_SECRET"), time.Duration(ttlHours)*time.Hour)
+	if err != nil {
+		slog.Error("invalid jwt config", "err", err)
+		os.Exit(1)
+	}
 
 	dbCfg, err := db.ConfigFromEnv()
 	if err != nil {
@@ -39,9 +53,10 @@ func main() {
 		port = "8080"
 	}
 
+	authStore := auth.NewOracleStore(oracleDB)
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.NewRouter(oracleDB),
+		Handler:           server.NewRouter(oracleDB, authStore, tokens),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
