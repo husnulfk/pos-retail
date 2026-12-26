@@ -8,13 +8,14 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"pos-retail/backend/internal/auth"
+	"pos-retail/backend/internal/pos"
 )
 
 type Pinger interface {
 	PingContext(ctx context.Context) error
 }
 
-func NewRouter(db Pinger, authStore auth.Store, tokens *auth.TokenManager) *gin.Engine {
+func NewRouter(db Pinger, authStore auth.Store, posStore pos.Store, tokens *auth.TokenManager) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 
@@ -42,6 +43,10 @@ func NewRouter(db Pinger, authStore auth.Store, tokens *auth.TokenManager) *gin.
 		authGroup := v1.Group("/auth")
 		authGroup.POST("/login", authHandler.Login)
 		authGroup.GET("/me", auth.RequireAuth(tokens), authHandler.Me)
+	}
+
+	if posStore != nil && tokens != nil {
+		pos.NewHandler(posStore).RegisterRoutes(v1, tokens)
 	}
 
 	return r

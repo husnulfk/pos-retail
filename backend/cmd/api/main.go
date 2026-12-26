@@ -13,6 +13,7 @@ import (
 
 	"pos-retail/backend/internal/auth"
 	"pos-retail/backend/internal/db"
+	"pos-retail/backend/internal/pos"
 	"pos-retail/backend/internal/server"
 )
 
@@ -54,9 +55,10 @@ func main() {
 	}
 
 	authStore := auth.NewOracleStore(oracleDB)
+	posStore := pos.NewOracleStore(oracleDB)
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           server.NewRouter(oracleDB, authStore, tokens),
+		Handler:           server.NewRouter(oracleDB, authStore, posStore, tokens),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 

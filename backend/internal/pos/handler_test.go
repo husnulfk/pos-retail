@@ -1,0 +1,173 @@
+package pos
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"pos-retail/backend/internal/auth"
+)
+
+const testSecret = "0123456789abcdef0123456789abcdef"
+
+type stubStore struct {
+	products map[int64]Product
+	idem     map[string]CheckoutResult
+	movs     []StockMovement
+}
+
+func newStubStore() *stubStore {
+	bc := "8992775210011"
+	return &stubStore{
+		products: map[int64]Product{
+			101: {ID: 101, CategoryID: 1, SKU: "MIN-001", Barcode: &bc, Name: "Aqua 600ml", Unit: "BTL", Price: 4000, StockQty: 10, IsTaxable: true, IsActive: true, UpdatedAt: time.Now()},
+		},
+		idem: map[string]CheckoutResult{},
+	}
+}
+
+func (s *stubStore) ListCategories(context.Context) ([]Category, error) {
+	return []Category{{ID: 1, Code: "MINUMAN", Name: "Minuman", IsActive: true}}, nil
+}
+func (s *stubStore) CreateCategory(_ context.Context, _ CategoryCreateRequest) (int64, error) { return 2, nil }
+func (s *stubStore) ListProducts(_ context.Context, _ ProductFilter) ([]Product, error) {
+	return []Product{s.products[101]}, nil
+}
+func (s *stubStore) GetProduct(_ context.Context, id int64) (Product, error) {
+	p, ok := s.products[id]
+	if !ok {
+		return Product{}, ErrNotFound
+	}
+	return p, nil
+}
+func (s *stubStore) CreateProduct(_ context.Context, req ProductUpsertRequest) (int64, error) {
+	if req.SKU == "MIN-001" {
+		return 0, ErrConflict
+	}
+	return 102, nil
+}
+func (s *stubStore) UpdateProduct(_ context.Context, id int64, _ ProductUpsertRequest) error {
+	if _, ok := s.products[id]; !ok {
+		return ErrNotFound
+	}
+	return nil
+}
+func (s *stubStore) AddProductBarcode(_ context.Context, _ int64, _ string) (int64, error) { return 50, nil }
+func (s *stubStore) SyncCatalog(_ context.Context, _ *time.Time, _ int) ([]Product, error) {
+	return []Product{s.products[101]}, nil
+}
+func (s *stubStore) Checkout(_ context.Context, key string, _ int64, req CheckoutRequest) (CheckoutResult, error) {
+	if prev, ok := s.idem[key]; ok {
+		prev.IsReplay = true
+		return prev, nil
+	}
+	p := s.products[req.Items[0].ProductID]
+	if p.StockQty < req.Items[0].Qty {
+		return CheckoutResult{}, ErrInsufficientStock
+	}
+	total := p.Price * req.Items[0].Qty
+	if req.PaidAmount < total {
+		return CheckoutResult{}, ErrInsufficientPayment
+	}
+	res := CheckoutResult{TransactionID: 9001, ReceiptNo: "INV-TEST-01", SubtotalAmount: total, TotalAmount: total, ChangeAmount: req.PaidAmount - total}
+	s.idem[key] = res
+	return res, nil
+}
+func (s *stubStore) RecordStockMovement(_ context.Context, userID int64, req StockMovementRequest) (StockMovementResult, error) {
+	p, ok := s.products[req.ProductID]
+	if !ok {
+		return StockMovementResult{}, ErrNotFound
+	}
+	after := p.StockQty + req.QtyDelta
+	if after < 0 {
+		return StockMovementResult{}, ErrInsufficientStock
+	}
+	p.StockQty = after
+	s.products[req.ProductID] = p
+	s.movs = append(s.movs, StockMovement{ID: int64(len(s.movs) + 1), ProductID: req.ProductID, MovementType: req.MovementType, QtyDelta: req.QtyDelta, QtyAfter: after, CreatedBy: userID})
+	return StockMovementResult{MovementID: int64(len(s.movs)), ProductID: req.ProductID, QtyAfter: after}, nil
+}
+func (s *stubStore) ListStockMovements(_ context.Context, _ int64, _ string, _ int) ([]StockMovement, error) {
+	return s.movs, nil
+}
+
+func TestPOSHandlers(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tm, _ := auth.NewTokenManager(testSecret, time.Hour)
+	cashierTok, _, _ := tm.Sign(auth.User{ID: 3, Username: "kasir01", Role: auth.RoleCashier})
+	spvTok, _, _ := tm.Sign(auth.User{ID: 2, Username: "spv01", Role: auth.RoleSupervisor})
+	adminTok, _, _ := tm.Sign(auth.User{ID: 1, Username: "admin", Role: auth.RoleAdmin})
+
+	r := gin.New()
+	NewHandler(newStubStore()).RegisterRoutes(r.Group("/api/v1"), tm)
+
+	doReq := func(method, path, token, idemKey string, payload any) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		if payload != nil {
+			_ = json.NewEncoder(&body).Encode(payload)
+		}
+		req := httptest.NewRequest(method, path, &body)
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if idemKey != "" {
+			req.Header.Set("Idempotency-Key", idemKey)
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Catalog sync & Product RBAC
+	if rec := doReq(http.MethodGet, "/api/v1/catalog/sync", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("catalog sync: got %d, want 200", rec.Code)
+	}
+	prodReq := map[string]any{"category_id": 1, "sku": "MIN-002", "name": "Aqua 1.5L", "unit": "BTL", "price": 7000}
+	if rec := doReq(http.MethodPost, "/api/v1/products", cashierTok, "", prodReq); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier create product: got %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/products", adminTok, "", prodReq); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create product: got %d, want 201", rec.Code)
+	}
+
+	// 2. Checkout ACID + Idempotency Key
+	chkReq := map[string]any{
+		"shift_id": 12, "payment_method": "CASH", "paid_amount": 10000,
+		"items": []map[string]any{{"product_id": 101, "qty": 2}},
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "", chkReq); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing idempotency key: got %d, want 400", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "uuid-1", chkReq); rec.Code != http.StatusCreated {
+		t.Fatalf("first checkout: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "uuid-1", chkReq); rec.Code != http.StatusOK {
+		t.Fatalf("idempotent replay: got %d, want 200", rec.Code)
+	}
+	lowPay := map[string]any{
+		"shift_id": 12, "payment_method": "CASH", "paid_amount": 1000,
+		"items": []map[string]any{{"product_id": 101, "qty": 2}},
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "uuid-2", lowPay); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("insufficient payment: got %d, want 422", rec.Code)
+	}
+
+	// 3. Stock Ledger (Opname / Return) + RBAC
+	movReq := map[string]any{"product_id": 101, "ref_type": "OPNAME", "movement_type": "OPNAME", "qty_delta": 5, "notes": "Opname bulanan"}
+	if rec := doReq(http.MethodPost, "/api/v1/stock/movements", cashierTok, "", movReq); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier stock opname: got %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/stock/movements", spvTok, "", movReq); rec.Code != http.StatusCreated {
+		t.Fatalf("supervisor stock opname: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/stock/movements?product_id=101", spvTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("list stock movements: got %d, want 200", rec.Code)
+	}
+}
