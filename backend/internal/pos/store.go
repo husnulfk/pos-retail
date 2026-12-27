@@ -27,6 +27,9 @@ type Store interface {
 
 	RecordStockMovement(ctx context.Context, userID int64, req StockMovementRequest) (StockMovementResult, error)
 	ListStockMovements(ctx context.Context, productID int64, movementType string, limit int) ([]StockMovement, error)
+
+	GetActiveShift(ctx context.Context, cashierID int64) (*Shift, error)
+	OpenShift(ctx context.Context, cashierID int64, req OpenShiftRequest) (Shift, error)
 }
 
 type OracleStore struct {
@@ -278,6 +281,50 @@ func (s *OracleStore) ListStockMovements(ctx context.Context, productID int64, m
 	var rows []StockMovement
 	err := s.db.SelectContext(ctx, &rows, query, args...)
 	return rows, err
+}
+
+func (s *OracleStore) GetActiveShift(ctx context.Context, cashierID int64) (*Shift, error) {
+	var sh Shift
+	err := s.db.GetContext(ctx, &sh, `
+		SELECT id, cashier_id, opened_at, opening_cash, status, notes
+		  FROM shifts
+		 WHERE cashier_id = :1 AND status = 'OPEN'
+		 ORDER BY opened_at DESC
+		 FETCH FIRST 1 ROWS ONLY`, cashierID)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &sh, nil
+}
+
+func (s *OracleStore) OpenShift(ctx context.Context, cashierID int64, req OpenShiftRequest) (Shift, error) {
+	if existing, err := s.GetActiveShift(ctx, cashierID); err != nil {
+		return Shift{}, err
+	} else if existing != nil {
+		return *existing, nil
+	}
+
+	var id int64
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO shifts (cashier_id, opening_cash, status, notes)
+		 VALUES (:1, :2, 'OPEN', :3)
+		 RETURNING id INTO :4`,
+		cashierID, req.OpeningCash, nullableStr(&req.Notes), sql.Out{Dest: &id},
+	)
+	if err != nil {
+		return Shift{}, mapOracleErr(err)
+	}
+
+	var sh Shift
+	if err := s.db.GetContext(ctx, &sh, `
+		SELECT id, cashier_id, opened_at, opening_cash, status, notes
+		  FROM shifts WHERE id = :1`, id); err != nil {
+		return Shift{}, err
+	}
+	return sh, nil
 }
 
 func mapOracleErr(err error) error {

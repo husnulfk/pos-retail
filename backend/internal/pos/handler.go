@@ -36,6 +36,10 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	protected.PUT("/products/:id", adminOnly, h.UpdateProduct)
 	protected.POST("/products/:id/barcodes", adminOnly, h.AddProductBarcode)
 
+	// Shift Kasir
+	protected.GET("/shifts/current", h.GetCurrentShift)
+	protected.POST("/shifts/open", h.OpenShift)
+
 	// Checkout ACID + Idempotency
 	protected.POST("/transactions/checkout", h.Checkout)
 
@@ -174,6 +178,31 @@ func (h *Handler) AddProductBarcode(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"data": gin.H{"id": id, "product_id": productID, "barcode": req.Barcode}})
+}
+
+func (h *Handler) GetCurrentShift(c *gin.Context) {
+	claims := auth.CurrentClaims(c)
+	sh, err := h.store.GetActiveShift(c.Request.Context(), claims.UserID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": sh})
+}
+
+func (h *Handler) OpenShift(c *gin.Context) {
+	var req OpenShiftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	claims := auth.CurrentClaims(c)
+	sh, err := h.store.OpenShift(c.Request.Context(), claims.UserID, req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"data": sh})
 }
 
 func (h *Handler) Checkout(c *gin.Context) {

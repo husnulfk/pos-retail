@@ -20,6 +20,7 @@ type stubStore struct {
 	products map[int64]Product
 	idem     map[string]CheckoutResult
 	movs     []StockMovement
+	shifts   map[int64]Shift
 }
 
 func newStubStore() *stubStore {
@@ -28,7 +29,8 @@ func newStubStore() *stubStore {
 		products: map[int64]Product{
 			101: {ID: 101, CategoryID: 1, SKU: "MIN-001", Barcode: &bc, Name: "Aqua 600ml", Unit: "BTL", Price: 4000, StockQty: 10, IsTaxable: true, IsActive: true, UpdatedAt: time.Now()},
 		},
-		idem: map[string]CheckoutResult{},
+		idem:   map[string]CheckoutResult{},
+		shifts: map[int64]Shift{},
 	}
 }
 
@@ -96,6 +98,21 @@ func (s *stubStore) RecordStockMovement(_ context.Context, userID int64, req Sto
 func (s *stubStore) ListStockMovements(_ context.Context, _ int64, _ string, _ int) ([]StockMovement, error) {
 	return s.movs, nil
 }
+func (s *stubStore) GetActiveShift(_ context.Context, cashierID int64) (*Shift, error) {
+	sh, ok := s.shifts[cashierID]
+	if !ok {
+		return nil, nil
+	}
+	return &sh, nil
+}
+func (s *stubStore) OpenShift(_ context.Context, cashierID int64, req OpenShiftRequest) (Shift, error) {
+	if sh, ok := s.shifts[cashierID]; ok {
+		return sh, nil
+	}
+	sh := Shift{ID: 12, CashierID: cashierID, OpenedAt: time.Now(), OpeningCash: req.OpeningCash, Status: "OPEN"}
+	s.shifts[cashierID] = sh
+	return sh, nil
+}
 
 func TestPOSHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -125,7 +142,15 @@ func TestPOSHandlers(t *testing.T) {
 		return rec
 	}
 
-	// 1. Catalog sync & Product RBAC
+	// 1. Shift open & current
+	if rec := doReq(http.MethodGet, "/api/v1/shifts/current", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("get current shift: got %d, want 200", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/open", cashierTok, "", map[string]any{"opening_cash": 200000}); rec.Code != http.StatusCreated {
+		t.Fatalf("open shift: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 2. Catalog sync & Product RBAC
 	if rec := doReq(http.MethodGet, "/api/v1/catalog/sync", cashierTok, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("catalog sync: got %d, want 200", rec.Code)
 	}

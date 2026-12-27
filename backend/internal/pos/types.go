@@ -121,3 +121,17 @@ type StockMovementResult struct {
 	ProductID  int64 `json:"product_id"`
 	QtyAfter   int64 `json:"qty_after"`
 }
+
+type Shift struct {
+	ID          int64     `db:"ID" json:"id"`
+	CashierID   int64     `db:"CASHIER_ID" json:"cashier_id"`
+	OpenedAt    time.Time `db:"OPENED_AT" json:"opened_at"`
+	OpeningCash int64     `db:"OPENING_CASH" json:"opening_cash"`
+	Status      string    `db:"STATUS" json:"status"`
+	Notes       *string   `db:"NOTES" json:"notes"`
+}
+
+type OpenShiftRequest struct {
+	OpeningCash int64  `json:"opening_cash" binding:"gte=0"`
+	Notes       string `json:"notes"`
+}

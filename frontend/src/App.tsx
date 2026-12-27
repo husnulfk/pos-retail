@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { HoldListModal } from './components/HoldListModal'
 import { LoginPage } from './components/LoginPage'
+import { OpenShiftModal } from './components/OpenShiftModal'
 import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
 import {
@@ -15,6 +16,7 @@ import {
   isEditableElement,
   useBarcodeScanner,
 } from './hooks/useBarcodeScanner'
+import { getCurrentShift, type CashierShift } from './lib/shiftApi'
 import {
   calcCartTotals,
   formatIDR,
@@ -145,6 +147,10 @@ function PosWorkspace({
   const [searchOpen, setSearchOpen] = useState(false)
   const [holdOpen, setHoldOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
+  const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
+  const [shiftModalOpen, setShiftModalOpen] = useState(false)
+  const [pendingPaymentAfterShift, setPendingPaymentAfterShift] =
+    useState(false)
 
   const [editingQtyId, setEditingQtyId] = useState<number | null>(null)
   const [qtyDraft, setQtyDraft] = useState('')
@@ -152,7 +158,7 @@ function PosWorkspace({
   const barcodeInputRef = useRef<HTMLInputElement>(null)
   const qtyInputRef = useRef<HTMLInputElement>(null)
 
-  const anyModalOpen = searchOpen || holdOpen || paymentOpen
+  const anyModalOpen = searchOpen || holdOpen || paymentOpen || shiftModalOpen
   const totals = useMemo(
     () => calcCartTotals(items, discountAmount),
     [items, discountAmount],
@@ -201,6 +207,24 @@ function PosWorkspace({
     return () => {
       active = false
       window.clearInterval(timer)
+    }
+  }, [token])
+
+  // Check active cashier shift on session start; prompt to open if none is OPEN.
+  useEffect(() => {
+    if (!token) return
+    let active = true
+    void getCurrentShift(token)
+      .then((shift) => {
+        if (!active) return
+        setActiveShift(shift)
+        if (!shift) setShiftModalOpen(true)
+      })
+      .catch(() => {
+        // Leave shift null; cashier can open shift manually from header or on F12.
+      })
+    return () => {
+      active = false
     }
   }, [token])
 
@@ -270,6 +294,25 @@ function PosWorkspace({
     })
   }, [items, selectedProductId, selectItem])
 
+  const openPaymentOrShift = useCallback(() => {
+    if (items.length === 0) {
+      setFeedback({
+        tone: 'info',
+        text: 'Tambahkan minimal 1 item sebelum membayar.',
+      })
+      return
+    }
+    setSearchOpen(false)
+    setHoldOpen(false)
+    setEditingQtyId(null)
+    if (!activeShift) {
+      setPendingPaymentAfterShift(true)
+      setShiftModalOpen(true)
+      return
+    }
+    setPaymentOpen(true)
+  }, [activeShift, items.length])
+
   // Global keyboard-first POS shortcuts (F2, F4, F8, F12, ArrowUp/Down, Delete).
   useEffect(() => {
     function handleGlobalKeyDown(e: KeyboardEvent) {
@@ -296,17 +339,7 @@ function PosWorkspace({
       }
       if (e.key === 'F12') {
         e.preventDefault()
-        if (items.length === 0) {
-          setFeedback({
-            tone: 'info',
-            text: 'Tambahkan minimal 1 item sebelum membayar.',
-          })
-          return
-        }
-        setSearchOpen(false)
-        setHoldOpen(false)
-        setEditingQtyId(null)
-        setPaymentOpen(true)
+        openPaymentOrShift()
         return
       }
 
@@ -343,6 +376,7 @@ function PosWorkspace({
     anyModalOpen,
     editingQtyId,
     items,
+    openPaymentOrShift,
     openQtyEditor,
     removeItem,
     selectItem,
@@ -429,6 +463,19 @@ function PosWorkspace({
         </div>
 
         <div className="flex items-center gap-2">
+          {activeShift ? (
+            <span className="inline-flex h-10 items-center rounded-full bg-md-secondary-container px-3.5 font-mono text-xs font-semibold text-md-on-secondary-container">
+              Shift #{activeShift.id}
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShiftModalOpen(true)}
+              className="h-10 rounded-full bg-md-primary px-4 text-xs font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
+            >
+              Buka Shift
+            </button>
+          )}
           {cachedCount === 0 && (
             <button
               type="button"
@@ -751,7 +798,7 @@ function PosWorkspace({
             <button
               type="button"
               disabled={items.length === 0}
-              onClick={() => setPaymentOpen(true)}
+              onClick={openPaymentOrShift}
               className="flex h-14 w-full items-center justify-between rounded-full bg-md-primary px-6 text-base font-medium text-md-on-primary shadow-xs transition-colors hover:bg-md-primary/92 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-md-on-surface/12 disabled:text-md-on-surface/38 disabled:shadow-none"
             >
               <span>Bayar Sekarang</span>
@@ -872,15 +919,36 @@ function PosWorkspace({
         />
       )}
 
-      {paymentOpen && (
+      {paymentOpen && activeShift && (
         <PaymentModal
-          shiftId={1}
+          shiftId={activeShift.id}
           onClose={() => setPaymentOpen(false)}
           onCompleted={(receipt, method) => {
             setFeedback({
               tone: 'ok',
               text: `Transaksi ${receipt.receipt_no} (${method}) selesai · Total ${formatIDR(receipt.total_amount)}.`,
             })
+          }}
+        />
+      )}
+
+      {shiftModalOpen && (
+        <OpenShiftModal
+          onClose={() => {
+            setShiftModalOpen(false)
+            setPendingPaymentAfterShift(false)
+          }}
+          onOpened={(shift) => {
+            setActiveShift(shift)
+            setShiftModalOpen(false)
+            setFeedback({
+              tone: 'ok',
+              text: `Shift #${shift.id} dibuka · Modal awal ${formatIDR(shift.opening_cash)}.`,
+            })
+            if (pendingPaymentAfterShift && items.length > 0) {
+              setPendingPaymentAfterShift(false)
+              setPaymentOpen(true)
+            }
           }}
         />
       )}

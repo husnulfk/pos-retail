@@ -1,27 +1,27 @@
 @import "tailwindcss";
 
-/* Material Design 3 (https://m3.material.io/) — Seed: #006A60 (Retail Teal) */
+/* Material Design 3 (https://m3.material.io/) — Seed: #1D4ED8 (Royal Blue) */
 @theme {
   --font-sans: "Roboto", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Primary */
-  --color-md-primary: #006a60;
+  /* Primary (Royal Blue) */
+  --color-md-primary: #1d4ed8;
   --color-md-on-primary: #ffffff;
-  --color-md-primary-container: #9ef2e4;
-  --color-md-on-primary-container: #00201c;
+  --color-md-primary-container: #dbe6ff;
+  --color-md-on-primary-container: #072163;
 
   /* Secondary */
-  --color-md-secondary: #4a635f;
+  --color-md-secondary: #4f5d78;
   --color-md-on-secondary: #ffffff;
-  --color-md-secondary-container: #cce8e2;
-  --color-md-on-secondary-container: #05201c;
+  --color-md-secondary-container: #d9e3f8;
+  --color-md-on-secondary-container: #0f1d36;
 
   /* Tertiary */
-  --color-md-tertiary: #456179;
+  --color-md-tertiary: #0f627a;
   --color-md-on-tertiary: #ffffff;
-  --color-md-tertiary-container: #cce5ff;
-  --color-md-on-tertiary-container: #001e31;
+  --color-md-tertiary-container: #c7ebf7;
+  --color-md-on-tertiary-container: #001f28;
 
   /* Error */
   --color-md-error: #ba1a1a;
@@ -30,24 +30,24 @@
   --color-md-on-error-container: #410002;
 
   /* Surfaces (M3 tonal elevation hierarchy) */
-  --color-md-surface: #f4fbf8;
-  --color-md-surface-dim: #d5dcd9;
+  --color-md-surface: #f7f9fc;
+  --color-md-surface-dim: #d6dce6;
   --color-md-surface-container-lowest: #ffffff;
-  --color-md-surface-container-low: #eff5f2;
-  --color-md-surface-container: #e9efec;
-  --color-md-surface-container-high: #e3eae7;
-  --color-md-surface-container-highest: #dde4e1;
+  --color-md-surface-container-low: #f0f4fa;
+  --color-md-surface-container: #e9eef7;
+  --color-md-surface-container-high: #e2e8f3;
+  --color-md-surface-container-highest: #dce3f0;
 
   /* On-Surface & Outlines */
-  --color-md-on-surface: #161d1c;
-  --color-md-on-surface-variant: #3f4947;
-  --color-md-outline: #6f7977;
-  --color-md-outline-variant: #bec9c6;
+  --color-md-on-surface: #141b29;
+  --color-md-on-surface-variant: #424b5c;
+  --color-md-outline: #6e7788;
+  --color-md-outline-variant: #c2cad8;
 
   /* Inverse */
-  --color-md-inverse-surface: #2b3230;
-  --color-md-inverse-on-surface: #ecf2ef;
-  --color-md-inverse-primary: #82d5c8;
+  --color-md-inverse-surface: #283040;
+  --color-md-inverse-on-surface: #eef2fa;
+  --color-md-inverse-primary: #b4c8ff;
   --color-md-scrim: #000000;
 }
 

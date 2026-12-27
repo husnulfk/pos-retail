@@ -173,33 +173,50 @@ export function PaymentModal({
     }
   }
 
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Escape' && !submitting) {
-      e.preventDefault()
-      onClose()
-      return
-    }
-    if (receipt && e.key === 'Enter') {
-      e.preventDefault()
-      onClose()
-      return
-    }
-    if (!receipt && e.altKey && e.key === '1') {
-      e.preventDefault()
-      setMethod('CASH')
-      requestAnimationFrame(() => cashInputRef.current?.focus())
-      return
-    }
-    if (!receipt && e.altKey && e.key === '2') {
-      e.preventDefault()
-      setMethod('QRIS')
-      return
-    }
-    if (!receipt && e.key === 'Enter' && canPay) {
-      e.preventDefault()
+  const handleConfirmRef = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    handleConfirmRef.current = () => {
       void handleConfirmPayment()
     }
-  }
+  })
+
+  // Listen on window so Alt+1/Alt+2, Esc, and Enter keep working even when cash input unmounts on QRIS tab.
+  useEffect(() => {
+    function onWindowKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !submitting) {
+        e.preventDefault()
+        onClose()
+        return
+      }
+      if (receipt && e.key === 'Enter') {
+        e.preventDefault()
+        onClose()
+        return
+      }
+      if (!receipt && e.altKey && (e.key === '1' || e.code === 'Digit1')) {
+        e.preventDefault()
+        setMethod('CASH')
+        requestAnimationFrame(() => {
+          cashInputRef.current?.focus()
+          cashInputRef.current?.select()
+        })
+        return
+      }
+      if (!receipt && e.altKey && (e.key === '2' || e.code === 'Digit2')) {
+        e.preventDefault()
+        setMethod('QRIS')
+        return
+      }
+      if (!receipt && e.key === 'Enter' && canPay) {
+        e.preventDefault()
+        handleConfirmRef.current()
+      }
+    }
+
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [canPay, onClose, receipt, submitting])
 
   return (
     <div
@@ -207,7 +224,6 @@ export function PaymentModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
-      onKeyDown={handleKeyDown}
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
