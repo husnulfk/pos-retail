@@ -1,21 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { CloseShiftModal } from './components/CloseShiftModal'
 import { HoldListModal } from './components/HoldListModal'
 import { LoginPage } from './components/LoginPage'
 import { OpenShiftModal } from './components/OpenShiftModal'
 import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
+import { PromoManagerModal } from './components/PromoManagerModal'
 import {
   findByBarcodeSync,
+  hasProductInCatalog,
   hydrateCatalogIndex,
   syncCatalogFromApi,
-  upsertCatalogProducts,
 } from './db/catalogCache'
 import type { CatalogProduct } from './db/catalogDb'
 import {
   isEditableElement,
   useBarcodeScanner,
 } from './hooks/useBarcodeScanner'
+import { listPromotions, type Promotion } from './lib/promoApi'
+import { evaluateCartPromotions } from './lib/promoEngine'
 import { getCurrentShift, type CashierShift } from './lib/shiftApi'
 import {
   calcCartTotals,
@@ -23,74 +27,6 @@ import {
   useAuthStore,
   useCartStore,
 } from './stores'
-
-// Explicit sample catalog for offline/dev testing when IndexedDB cache is empty.
-const SAMPLE_CATALOG: CatalogProduct[] = [
-  {
-    id: 101,
-    category_id: 1,
-    sku: 'MKN-001',
-    barcode: '8991002101015',
-    alt_barcodes: ['8991002101016'],
-    name: 'Indomie Goreng Original 85g',
-    unit: 'PCS',
-    cost_price: 2800,
-    price: 3500,
-    stock_qty: 120,
-    min_stock_qty: 12,
-    is_taxable: true,
-    is_active: true,
-    updated_at: '2026-12-26T00:00:00Z',
-  },
-  {
-    id: 102,
-    category_id: 2,
-    sku: 'MNM-001',
-    barcode: '8996001301012',
-    alt_barcodes: [],
-    name: 'Air Mineral 600ml',
-    unit: 'BTL',
-    cost_price: 2500,
-    price: 4000,
-    stock_qty: 96,
-    min_stock_qty: 12,
-    is_taxable: false,
-    is_active: true,
-    updated_at: '2026-12-26T00:00:00Z',
-  },
-  {
-    id: 103,
-    category_id: 2,
-    sku: 'MNM-002',
-    barcode: '8992761111212',
-    alt_barcodes: [],
-    name: 'Teh Botol Kotak 250ml',
-    unit: 'PCS',
-    cost_price: 3800,
-    price: 5000,
-    stock_qty: 60,
-    min_stock_qty: 10,
-    is_taxable: true,
-    is_active: true,
-    updated_at: '2026-12-26T00:00:00Z',
-  },
-  {
-    id: 104,
-    category_id: 3,
-    sku: 'SNK-001',
-    barcode: '8993175534210',
-    alt_barcodes: [],
-    name: 'Biskuit Cokelat 120g',
-    unit: 'PCS',
-    cost_price: 7500,
-    price: 10000,
-    stock_qty: 40,
-    min_stock_qty: 5,
-    is_taxable: true,
-    is_active: true,
-    updated_at: '2026-12-26T00:00:00Z',
-  },
-]
 
 const CATALOG_SYNC_INTERVAL_MS = 15 * 60 * 1000
 
@@ -103,36 +39,47 @@ export default function App() {
   const token = useAuthStore((s) => s.token)
   const user = useAuthStore((s) => s.user)
   const [initialBanner, setInitialBanner] = useState<FeedbackBanner | null>(null)
+  const [justLoggedIn, setJustLoggedIn] = useState(false)
 
   if (!token || !user) {
     return (
       <LoginPage
         onLoggedIn={(loggedUser) => {
+          setJustLoggedIn(true)
           setInitialBanner({
             tone: 'ok',
-            text: `Masuk sebagai ${loggedUser.full_name} (${loggedUser.role}). Menyinkronkan katalog...`,
+            text: `Masuk sebagai ${loggedUser.full_name}.`,
           })
         }}
       />
     )
   }
 
-  return <PosWorkspace initialBanner={initialBanner} />
+  return (
+    <PosWorkspace
+      initialBanner={initialBanner}
+      justLoggedIn={justLoggedIn}
+    />
+  )
 }
 
 function PosWorkspace({
   initialBanner,
+  justLoggedIn,
 }: {
   initialBanner: FeedbackBanner | null
+  justLoggedIn: boolean
 }) {
   const items = useCartStore((s) => s.items)
   const discountAmount = useCartStore((s) => s.discountAmount)
+  const couponCode = useCartStore((s) => s.couponCode)
   const selectedProductId = useCartStore((s) => s.selectedProductId)
   const heldCarts = useCartStore((s) => s.heldCarts)
   const addItem = useCartStore((s) => s.addItem)
   const updateQuantity = useCartStore((s) => s.updateQuantity)
   const removeItem = useCartStore((s) => s.removeItem)
   const selectItem = useCartStore((s) => s.selectItem)
+  const setCouponCode = useCartStore((s) => s.setCouponCode)
   const clearCart = useCartStore((s) => s.clearCart)
 
   const token = useAuthStore((s) => s.token)
@@ -147,8 +94,12 @@ function PosWorkspace({
   const [searchOpen, setSearchOpen] = useState(false)
   const [holdOpen, setHoldOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
+  const [promoOpen, setPromoOpen] = useState(false)
+  const [activePromos, setActivePromos] = useState<Promotion[]>([])
+  const [couponDraft, setCouponDraft] = useState(couponCode)
   const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
-  const [shiftModalOpen, setShiftModalOpen] = useState(false)
+  const [shiftModalOpen, setShiftModalOpen] = useState(justLoggedIn)
+  const [closingShift, setClosingShift] = useState<CashierShift | null>(null)
   const [pendingPaymentAfterShift, setPendingPaymentAfterShift] =
     useState(false)
 
@@ -158,17 +109,64 @@ function PosWorkspace({
   const barcodeInputRef = useRef<HTMLInputElement>(null)
   const qtyInputRef = useRef<HTMLInputElement>(null)
 
-  const anyModalOpen = searchOpen || holdOpen || paymentOpen || shiftModalOpen
-  const totals = useMemo(
-    () => calcCartTotals(items, discountAmount),
-    [items, discountAmount],
+  const anyModalOpen =
+    searchOpen ||
+    holdOpen ||
+    paymentOpen ||
+    promoOpen ||
+    shiftModalOpen ||
+    closingShift !== null
+  const promoEval = useMemo(
+    () => evaluateCartPromotions(items, activePromos, couponCode),
+    [activePromos, couponCode, items],
   )
+  const effectiveItems = promoEval.items
+  const totals = useMemo(
+    () =>
+      calcCartTotals(
+        effectiveItems,
+        Math.max(discountAmount, promoEval.totalOrderDiscount),
+      ),
+    [discountAmount, effectiveItems, promoEval.totalOrderDiscount],
+  )
+
+  const refreshActivePromos = useCallback(async () => {
+    if (!token) return
+    try {
+      const rows = await listPromotions(token, true)
+      setActivePromos(rows)
+    } catch {
+      // Keep existing promos in memory if fetch fails transiently.
+    }
+  }, [token])
+
+  useEffect(() => {
+    void refreshActivePromos()
+  }, [refreshActivePromos])
+
+  useEffect(() => {
+    setCouponDraft(couponCode)
+  }, [couponCode])
 
   const focusBarcodeInput = useCallback(() => {
     requestAnimationFrame(() => {
       barcodeInputRef.current?.focus()
     })
   }, [])
+
+  const pruneStaleCartItems = useCallback(() => {
+    const stale = useCartStore
+      .getState()
+      .items.filter((item) => !hasProductInCatalog(item.productId))
+    if (stale.length === 0) return
+    for (const item of stale) {
+      removeItem(item.productId)
+    }
+    setFeedback({
+      tone: 'info',
+      text: `${stale.length} item lama dihapus dari keranjang karena tidak ada di katalog server.`,
+    })
+  }, [removeItem])
 
   // Hydrate IndexedDB -> in-memory 0ms barcode map on startup.
   useEffect(() => {
@@ -182,16 +180,21 @@ function PosWorkspace({
     }
   }, [focusBarcodeInput])
 
-  // Auto-sync catalog on login/session restore and every 15 minutes (PRD 3.1).
+  // Full sync on session start so IndexedDB matches Oracle product IDs, then incremental every 15 min.
   useEffect(() => {
     if (!token) return
     let active = true
 
-    const runAutoSync = async () => {
+    const runSync = async (fullResync: boolean) => {
       setSyncing(true)
       try {
-        const res = await syncCatalogFromApi(token)
-        if (active) setCachedCount(res.totalCached)
+        const res = await syncCatalogFromApi(token, { fullResync })
+        if (active) {
+          setCachedCount(res.totalCached)
+          if (fullResync && res.totalCached > 0) {
+            pruneStaleCartItems()
+          }
+        }
       } catch {
         // Keep existing IndexedDB cache usable if network is temporarily unavailable.
       } finally {
@@ -199,18 +202,18 @@ function PosWorkspace({
       }
     }
 
-    void runAutoSync()
+    void runSync(true)
     const timer = window.setInterval(
-      () => void runAutoSync(),
+      () => void runSync(false),
       CATALOG_SYNC_INTERVAL_MS,
     )
     return () => {
       active = false
       window.clearInterval(timer)
     }
-  }, [token])
+  }, [pruneStaleCartItems, token])
 
-  // Check active cashier shift on session start; prompt to open if none is OPEN.
+  // Check active shift on session start; keep OpenShiftModal open when none exists.
   useEffect(() => {
     if (!token) return
     let active = true
@@ -218,15 +221,15 @@ function PosWorkspace({
       .then((shift) => {
         if (!active) return
         setActiveShift(shift)
-        if (!shift) setShiftModalOpen(true)
+        setShiftModalOpen(!shift)
       })
       .catch(() => {
-        // Leave shift null; cashier can open shift manually from header or on F12.
+        if (active && justLoggedIn) setShiftModalOpen(true)
       })
     return () => {
       active = false
     }
-  }, [token])
+  }, [justLoggedIn, token])
 
   // Keep barcode input focused whenever modals or inline qty editor close.
   useEffect(() => {
@@ -262,7 +265,7 @@ function PosWorkspace({
       if (!product) {
         setFeedback({
           tone: 'error',
-          text: `Barcode "${code}" tidak ditemukan di katalog lokal.`,
+          text: `Barcode "${code}" tidak ada di katalog.`,
         })
         return
       }
@@ -279,7 +282,7 @@ function PosWorkspace({
 
   const openQtyEditor = useCallback(() => {
     if (items.length === 0) {
-      setFeedback({ tone: 'info', text: 'Keranjang masih kosong.' })
+      setFeedback({ tone: 'info', text: 'Keranjang kosong.' })
       return
     }
     const target =
@@ -298,7 +301,7 @@ function PosWorkspace({
     if (items.length === 0) {
       setFeedback({
         tone: 'info',
-        text: 'Tambahkan minimal 1 item sebelum membayar.',
+        text: 'Tambahkan minimal 1 item sebelum bayar.',
       })
       return
     }
@@ -387,32 +390,22 @@ function PosWorkspace({
     if (!token) return
     setSyncing(true)
     try {
-      const res = await syncCatalogFromApi(token)
+      const res = await syncCatalogFromApi(token, { fullResync: true })
       setCachedCount(res.totalCached)
+      pruneStaleCartItems()
       setFeedback({
         tone: 'ok',
-        text: `Sinkronisasi selesai: ${res.syncedCount} pembaruan (${res.totalCached} produk).`,
+        text: `Katalog diperbarui: ${res.totalCached} produk.`,
       })
     } catch (err) {
       setFeedback({
         tone: 'error',
-        text: err instanceof Error ? err.message : 'Gagal sinkronisasi katalog.',
+        text: err instanceof Error ? err.message : 'Gagal sinkronkan katalog.',
       })
     } finally {
       setSyncing(false)
       focusBarcodeInput()
     }
-  }
-
-  async function handleSeedSampleCatalog() {
-    await upsertCatalogProducts(SAMPLE_CATALOG, new Date().toISOString())
-    const count = await hydrateCatalogIndex()
-    setCachedCount(count)
-    setFeedback({
-      tone: 'info',
-      text: `${count} produk sample dimuat ke cache lokal (coba scan 8991002101015 atau tekan F2).`,
-    })
-    focusBarcodeInput()
   }
 
   function commitQtyEdit(productId: number) {
@@ -449,7 +442,7 @@ function PosWorkspace({
           </div>
           <div>
             <h1 className="text-base leading-tight font-medium tracking-tight text-md-on-surface">
-              POS Retail · Kasir
+              POS Retail
             </h1>
             <p className="text-xs text-md-on-surface-variant">
               <span className="font-medium text-md-on-surface">
@@ -457,16 +450,25 @@ function PosWorkspace({
               </span>{' '}
               ({user?.role}) ·{' '}
               <span className="font-mono tabular-nums">{cachedCount}</span>{' '}
-              produk di cache
+              produk
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {activeShift ? (
-            <span className="inline-flex h-10 items-center rounded-full bg-md-secondary-container px-3.5 font-mono text-xs font-semibold text-md-on-secondary-container">
-              Shift #{activeShift.id}
-            </span>
+            <>
+              <span className="inline-flex h-10 items-center rounded-full bg-md-secondary-container px-3.5 font-mono text-xs font-semibold text-md-on-secondary-container">
+                Shift #{activeShift.id}
+              </span>
+              <button
+                type="button"
+                onClick={() => setClosingShift(activeShift)}
+                className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+              >
+                Selesai Shift
+              </button>
+            </>
           ) : (
             <button
               type="button"
@@ -476,13 +478,13 @@ function PosWorkspace({
               Buka Shift
             </button>
           )}
-          {cachedCount === 0 && (
+          {user?.role === 'ADMIN' && (
             <button
               type="button"
-              onClick={() => void handleSeedSampleCatalog()}
-              className="h-10 rounded-full bg-md-tertiary-container px-4 text-xs font-medium text-md-on-tertiary-container transition-colors hover:brightness-95"
+              onClick={() => setPromoOpen(true)}
+              className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
             >
-              Muat Sample Katalog
+              Promo & Bundle
             </button>
           )}
           <button
@@ -491,13 +493,11 @@ function PosWorkspace({
             onClick={() => void handleSyncCatalog()}
             className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container disabled:opacity-50"
           >
-            {syncing ? 'Menyinkronkan...' : 'Sync Katalog'}
+            {syncing ? 'Sinkronisasi...' : 'Sync Katalog'}
           </button>
           <button
             type="button"
-            onClick={() => {
-              clearSession()
-            }}
+            onClick={() => clearSession()}
             className="h-10 rounded-full px-4 text-xs font-medium text-md-error transition-colors hover:bg-md-error-container/60"
           >
             Keluar
@@ -545,7 +545,7 @@ function PosWorkspace({
                   autoComplete="off"
                   value={barcodeInput}
                   onChange={(e) => setBarcodeInput(e.target.value)}
-                  placeholder="Scan barcode atau ketik SKU lalu Enter..."
+                  placeholder="Scan barcode atau ketik SKU..."
                   className="h-13 w-full rounded-full border border-md-outline bg-md-surface-container-low pr-4 pl-12 font-mono text-base text-md-on-surface placeholder:font-sans placeholder:text-md-on-surface-variant/70 transition-colors hover:border-md-on-surface focus:border-2 focus:border-md-primary focus:bg-md-surface-container-lowest focus:outline-none"
                 />
               </div>
@@ -575,7 +575,7 @@ function PosWorkspace({
             >
               {feedback
                 ? feedback.text
-                : 'HID Barcode Scanner siap · Arahkan scanner ke produk atau tekan F2 untuk cari.'}
+                : 'Scanner aktif. Scan barcode atau tekan F2.'}
             </div>
           </div>
 
@@ -584,13 +584,13 @@ function PosWorkspace({
             <div className="hidden grid-cols-[1fr_112px_132px_124px_48px] border-b border-md-outline-variant/60 bg-md-surface-container px-4 py-3 text-xs font-medium tracking-wide text-md-on-surface-variant sm:grid">
               <span>Produk</span>
               <span className="text-right">Harga</span>
-              <span className="text-center">Jumlah (F4)</span>
+              <span className="text-center">Qty (F4)</span>
               <span className="text-right">Subtotal</span>
               <span className="sr-only">Hapus</span>
             </div>
 
             {items.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-16 text-center">
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center">
                 <div
                   aria-hidden="true"
                   className="flex h-14 w-14 items-center justify-center rounded-2xl bg-md-surface-container text-md-on-surface-variant"
@@ -608,19 +608,19 @@ function PosWorkspace({
                   </svg>
                 </div>
                 <p className="text-base font-medium text-md-on-surface">
-                  Keranjang belum terisi
+                  Keranjang kosong
                 </p>
                 <p className="max-w-sm text-sm text-md-on-surface-variant">
-                  Scan barcode barang atau tekan{' '}
+                  Scan barcode atau tekan{' '}
                   <kbd className="rounded bg-md-surface-container-high px-1.5 py-0.5 font-mono text-xs font-semibold text-md-on-surface">
                     F2
                   </kbd>{' '}
-                  untuk mencari produk dari katalog lokal.
+                  untuk cari produk.
                 </p>
               </div>
             ) : (
               <div className="flex-1 divide-y divide-md-outline-variant/40 overflow-y-auto">
-                {items.map((item) => {
+                {effectiveItems.map((item) => {
                   const isSelected = item.productId === selectedProductId
                   const isEditing = editingQtyId === item.productId
                   const lineTotal = Math.max(
@@ -724,6 +724,11 @@ function PosWorkspace({
 
                       <div className="text-right font-mono text-sm font-semibold text-md-on-surface tabular-nums">
                         {formatIDR(lineTotal)}
+                        {item.discountAmount > 0 && (
+                          <p className="text-[11px] font-medium text-md-primary">
+                            −{formatIDR(item.discountAmount)}
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex justify-end">
@@ -752,7 +757,7 @@ function PosWorkspace({
           <div className="space-y-4">
             <div className="flex items-center justify-between border-b border-md-outline-variant/50 pb-3">
               <h2 className="text-base font-medium text-md-on-surface">
-                Ringkasan Belanja
+                Ringkasan
               </h2>
               <span className="rounded-full bg-md-secondary-container px-3 py-1 font-mono text-xs font-semibold text-md-on-secondary-container tabular-nums">
                 {totals.itemCount} item
@@ -767,20 +772,75 @@ function PosWorkspace({
                 </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-md-on-surface-variant">PPN (11%)</dt>
+                <dt className="text-md-on-surface-variant">PPN 11%</dt>
                 <dd className="font-mono font-medium text-md-on-surface tabular-nums">
                   {formatIDR(totals.tax)}
                 </dd>
               </div>
               {totals.discount > 0 && (
                 <div className="flex justify-between text-md-primary">
-                  <dt>Diskon</dt>
+                  <dt>Diskon / Promo</dt>
                   <dd className="font-mono font-medium tabular-nums">
                     −{formatIDR(totals.discount)}
                   </dd>
                 </div>
               )}
             </dl>
+
+            {/* Kupon */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                setCouponCode(couponDraft)
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                aria-label="Kode kupon"
+                value={couponDraft}
+                onChange={(e) => setCouponDraft(e.target.value.toUpperCase())}
+                placeholder="Kode kupon..."
+                className="h-10 min-w-0 flex-1 rounded-xl border border-md-outline-variant bg-transparent px-3 font-mono text-xs uppercase text-md-on-surface placeholder:font-sans placeholder:normal-case focus:border-2 focus:border-md-primary focus:outline-none"
+              />
+              {couponCode ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCouponCode('')
+                    setCouponDraft('')
+                  }}
+                  className="h-10 rounded-xl border border-md-outline-variant px-3 text-xs font-medium text-md-error hover:bg-md-error-container/60"
+                >
+                  Hapus
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className="h-10 rounded-xl bg-md-secondary-container px-3 text-xs font-medium text-md-on-secondary-container hover:brightness-95"
+                >
+                  Terapkan
+                </button>
+              )}
+            </form>
+            {promoEval.couponError && (
+              <p className="text-xs font-medium text-md-error">
+                {promoEval.couponError}
+              </p>
+            )}
+            {promoEval.appliedPromos.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {promoEval.appliedPromos.map((ap, idx) => (
+                  <span
+                    key={`${ap.promotion_id}-${idx}`}
+                    className="rounded-full bg-md-secondary-container/70 px-2.5 py-1 text-[11px] font-medium text-md-on-secondary-container"
+                  >
+                    {ap.coupon_code ? `[${ap.coupon_code}] ` : ''}
+                    {ap.name} (−{formatIDR(ap.amount)})
+                  </span>
+                ))}
+              </div>
+            )}
 
             {/* M3 Primary Container Total Display */}
             <div className="rounded-[20px] bg-md-primary-container px-5 py-4 text-md-on-primary-container">
@@ -801,7 +861,7 @@ function PosWorkspace({
               onClick={openPaymentOrShift}
               className="flex h-14 w-full items-center justify-between rounded-full bg-md-primary px-6 text-base font-medium text-md-on-primary shadow-xs transition-colors hover:bg-md-primary/92 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-md-on-surface/12 disabled:text-md-on-surface/38 disabled:shadow-none"
             >
-              <span>Bayar Sekarang</span>
+              <span>Bayar</span>
               <kbd className="rounded-full bg-md-on-primary/18 px-2.5 py-0.5 font-mono text-xs font-semibold">
                 F12
               </kbd>
@@ -828,7 +888,7 @@ function PosWorkspace({
                 <kbd className="rounded-md bg-md-surface-container-lowest px-1.5 py-0.5 font-mono text-[11px] font-semibold text-md-on-surface-variant">
                   F4
                 </kbd>
-                <span>Ubah Qty</span>
+                <span>Qty</span>
               </button>
               <button
                 type="button"
@@ -857,7 +917,7 @@ function PosWorkspace({
                 }}
                 className="h-10 w-full rounded-full text-xs font-medium text-md-error transition-colors hover:bg-md-error-container/60"
               >
-                Batalkan / Kosongkan Keranjang
+                Kosongkan Keranjang
               </button>
             )}
           </div>
@@ -896,12 +956,10 @@ function PosWorkspace({
               <kbd className="font-mono font-semibold text-md-on-surface">
                 ↑/↓
               </kbd>{' '}
-              Pilih Item
+              Pilih Baris
             </span>
           </div>
-          <span className="font-medium text-md-primary">
-            HID Barcode Scanner: Aktif
-          </span>
+          <span className="font-medium text-md-primary">Scanner HID aktif</span>
         </div>
       </footer>
 
@@ -922,13 +980,21 @@ function PosWorkspace({
       {paymentOpen && activeShift && (
         <PaymentModal
           shiftId={activeShift.id}
+          activePromos={activePromos}
           onClose={() => setPaymentOpen(false)}
           onCompleted={(receipt, method) => {
             setFeedback({
               tone: 'ok',
-              text: `Transaksi ${receipt.receipt_no} (${method}) selesai · Total ${formatIDR(receipt.total_amount)}.`,
+              text: `${receipt.receipt_no} (${method}) lunas · ${formatIDR(receipt.total_amount)}`,
             })
           }}
+        />
+      )}
+
+      {promoOpen && (
+        <PromoManagerModal
+          onClose={() => setPromoOpen(false)}
+          onChanged={() => void refreshActivePromos()}
         />
       )}
 
@@ -943,12 +1009,30 @@ function PosWorkspace({
             setShiftModalOpen(false)
             setFeedback({
               tone: 'ok',
-              text: `Shift #${shift.id} dibuka · Modal awal ${formatIDR(shift.opening_cash)}.`,
+              text: `Shift #${shift.id} dibuka · Modal ${formatIDR(shift.opening_cash)}`,
             })
             if (pendingPaymentAfterShift && items.length > 0) {
               setPendingPaymentAfterShift(false)
               setPaymentOpen(true)
             }
+          }}
+        />
+      )}
+
+      {closingShift && (
+        <CloseShiftModal
+          shift={closingShift}
+          onClose={() => setClosingShift(null)}
+          onClosed={(res) => {
+            setActiveShift(null)
+            setFeedback({
+              tone: 'info',
+              text: `Shift #${res.id} ditutup · Selisih ${formatIDR(res.cash_variance)}`,
+            })
+          }}
+          onLogout={() => {
+            setClosingShift(null)
+            clearSession()
           }}
         />
       )}

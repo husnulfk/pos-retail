@@ -97,7 +97,7 @@ export function HoldListModal({ onClose, onFeedback }: HoldListModalProps) {
         <div className="max-h-80 divide-y divide-md-outline-variant/40 overflow-y-auto">
           {heldCarts.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-md-on-surface-variant">
-              Belum ada transaksi yang ditahan (Hold).
+              Tidak ada transaksi ditahan.
             </div>
           ) : (
             heldCarts.map((held) => {

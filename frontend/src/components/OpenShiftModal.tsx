@@ -84,8 +84,7 @@ export function OpenShiftModal({ onClose, onOpened }: OpenShiftModalProps) {
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-6">
           <p className="text-sm text-md-on-surface-variant">
-            Shift kasir harus dibuka terlebih dahulu sebelum memproses transaksi
-            pembayaran.
+            Masukkan modal awal laci untuk mulai transaksi.
           </p>
 
           <div>

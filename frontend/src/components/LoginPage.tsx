@@ -82,7 +82,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
                 POS Retail
               </h1>
               <p className="text-sm text-md-on-surface-variant">
-                Masuk untuk membuka layar kasir
+                Masuk ke layar kasir
               </p>
             </div>
           </div>
@@ -183,7 +183,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
           </form>
 
           <div className="mt-6 border-t border-md-outline-variant/60 pt-4 text-center text-xs text-md-on-surface-variant">
-            Tekan <kbd className="rounded bg-md-surface-container-high px-1.5 py-0.5 font-mono text-[11px] font-medium text-md-on-surface">Enter</kbd> untuk masuk · Katalog disinkronkan otomatis setelah login
+            Tekan <kbd className="rounded bg-md-surface-container-high px-1.5 py-0.5 font-mono text-[11px] font-medium text-md-on-surface">Enter</kbd> untuk masuk.
           </div>
         </section>
       </main>

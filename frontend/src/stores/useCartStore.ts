@@ -19,6 +19,7 @@ export interface HeldCart {
   heldAt: string
   items: CartItem[]
   discountAmount: number
+  couponCode?: string
 }
 
 export interface CartTotals {
@@ -64,6 +65,7 @@ export function formatIDR(amount: number): string {
 interface CartState {
   items: CartItem[]
   discountAmount: number
+  couponCode: string
   selectedProductId: number | null
   heldCarts: HeldCart[]
   addItem: (
@@ -74,6 +76,7 @@ interface CartState {
   removeItem: (productId: number) => void
   selectItem: (productId: number | null) => void
   setDiscountAmount: (amount: number) => void
+  setCouponCode: (code: string) => void
   clearCart: () => void
   holdCurrentCart: (label?: string) => boolean
   resumeHeldCart: (holdId: string) => void
@@ -85,6 +88,7 @@ export const useCartStore = create<CartState>()(
     (set, get) => ({
       items: [],
       discountAmount: 0,
+      couponCode: '',
       selectedProductId: null,
       heldCarts: [],
 
@@ -146,11 +150,19 @@ export const useCartStore = create<CartState>()(
       setDiscountAmount: (amount) =>
         set({ discountAmount: Math.max(0, Math.floor(amount)) }),
 
+      setCouponCode: (code) =>
+        set({ couponCode: code.trim().toUpperCase() }),
+
       clearCart: () =>
-        set({ items: [], discountAmount: 0, selectedProductId: null }),
+        set({
+          items: [],
+          discountAmount: 0,
+          couponCode: '',
+          selectedProductId: null,
+        }),
 
       holdCurrentCart: (label) => {
-        const { items, discountAmount, heldCarts } = get()
+        const { items, discountAmount, couponCode, heldCarts } = get()
         if (items.length === 0) return false
         const id = `HOLD-${Date.now().toString(36).toUpperCase()}`
         const held: HeldCart = {
@@ -159,11 +171,13 @@ export const useCartStore = create<CartState>()(
           heldAt: new Date().toISOString(),
           items,
           discountAmount,
+          couponCode,
         }
         set({
           heldCarts: [held, ...heldCarts],
           items: [],
           discountAmount: 0,
+          couponCode: '',
           selectedProductId: null,
         })
         return true
@@ -184,6 +198,7 @@ export const useCartStore = create<CartState>()(
                     heldAt: new Date().toISOString(),
                     items: state.items,
                     discountAmount: state.discountAmount,
+                    couponCode: state.couponCode,
                   },
                   ...remaining,
                 ]
@@ -191,6 +206,7 @@ export const useCartStore = create<CartState>()(
           return {
             items: target.items,
             discountAmount: target.discountAmount,
+            couponCode: target.couponCode ?? '',
             selectedProductId:
               target.items[target.items.length - 1]?.productId ?? null,
             heldCarts: nextHeld,

@@ -5,6 +5,8 @@ import {
   type CheckoutReceipt,
   type PaymentMethod,
 } from '../lib/checkoutApi'
+import type { Promotion } from '../lib/promoApi'
+import { evaluateCartPromotions } from '../lib/promoEngine'
 import {
   calcCartTotals,
   formatIDR,
@@ -14,6 +16,7 @@ import {
 
 interface PaymentModalProps {
   shiftId: number
+  activePromos: Promotion[]
   onClose: () => void
   onCompleted: (receipt: CheckoutReceipt, method: PaymentMethod) => void
 }
@@ -91,17 +94,27 @@ function QrisVisual({ seed }: { seed: string }) {
 
 export function PaymentModal({
   shiftId,
+  activePromos,
   onClose,
   onCompleted,
 }: PaymentModalProps) {
   const items = useCartStore((s) => s.items)
   const discountAmount = useCartStore((s) => s.discountAmount)
+  const couponCode = useCartStore((s) => s.couponCode)
   const clearCart = useCartStore((s) => s.clearCart)
   const token = useAuthStore((s) => s.token)
 
+  const promoEval = useMemo(
+    () => evaluateCartPromotions(items, activePromos, couponCode),
+    [activePromos, couponCode, items],
+  )
   const totals = useMemo(
-    () => calcCartTotals(items, discountAmount),
-    [items, discountAmount],
+    () =>
+      calcCartTotals(
+        promoEval.items,
+        Math.max(discountAmount, promoEval.totalOrderDiscount),
+      ),
+    [discountAmount, promoEval],
   )
 
   const [method, setMethod] = useState<PaymentMethod>('CASH')
@@ -154,9 +167,10 @@ export function PaymentModal({
         shift_id: shiftId,
         payment_method: method,
         paid_amount: paidNumeric,
-        discount_amount: discountAmount,
+        discount_amount: totals.discount,
+        coupon_code: promoEval.appliedCoupon || undefined,
         notes: notes.trim(),
-        items: items.map((item) => ({
+        items: promoEval.items.map((item) => ({
           product_id: item.productId,
           qty: item.quantity,
           discount_amount: item.discountAmount,
@@ -238,7 +252,7 @@ export function PaymentModal({
               id="payment-modal-title"
               className="text-lg font-medium text-md-on-surface"
             >
-              {receipt ? 'Pembayaran Berhasil' : 'Pembayaran Transaksi'}
+              {receipt ? 'Transaksi Lunas' : 'Pembayaran'}
             </h2>
           </div>
           <button
@@ -427,8 +441,7 @@ export function PaymentModal({
                     Ref: {idemKey.slice(0, 12).toUpperCase()}
                   </p>
                   <p className="mt-1 text-xs text-md-on-surface-variant">
-                    Minta pelanggan memindai QR, lalu konfirmasi setelah dana
-                    diterima.
+                    Pelanggan scan QR ini. Konfirmasi setelah dana masuk.
                   </p>
                 </div>
               </div>

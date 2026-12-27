@@ -16,6 +16,7 @@ export function ProductSearchModal({
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
 
   const results = useMemo(() => searchCatalog(query, 30), [query])
 
@@ -26,6 +27,13 @@ export function ProductSearchModal({
 
   const boundedIndex =
     results.length === 0 ? 0 : Math.min(activeIndex, results.length - 1)
+
+  useEffect(() => {
+    const el = listRef.current?.querySelector<HTMLElement>(
+      '[aria-selected="true"]',
+    )
+    el?.scrollIntoView({ block: 'nearest' })
+  }, [boundedIndex, query])
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key === 'Escape') {
@@ -101,12 +109,17 @@ export function ProductSearchModal({
           />
         </div>
 
-        <div className="max-h-96 divide-y divide-md-outline-variant/40 overflow-y-auto">
+        <div
+          ref={listRef}
+          role="listbox"
+          aria-label="Hasil pencarian produk"
+          className="max-h-96 divide-y divide-md-outline-variant/40 overflow-y-auto"
+        >
           {results.length === 0 ? (
             <div className="px-6 py-12 text-center text-sm text-md-on-surface-variant">
               {query.trim()
-                ? `Tidak ada produk yang cocok dengan "${query.trim()}".`
-                : 'Cache katalog lokal masih kosong. Sinkronkan katalog terlebih dahulu.'}
+                ? `Tidak ada produk cocok untuk "${query.trim()}".`
+                : 'Katalog lokal kosong. Klik Sync Katalog.'}
             </div>
           ) : (
             results.map((product, idx) => {
@@ -115,6 +128,8 @@ export function ProductSearchModal({
                 <button
                   key={product.id}
                   type="button"
+                  role="option"
+                  aria-selected={isSelected}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => {
                     onSelect(product)

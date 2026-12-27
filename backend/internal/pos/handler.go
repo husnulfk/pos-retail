@@ -39,6 +39,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	// Shift Kasir
 	protected.GET("/shifts/current", h.GetCurrentShift)
 	protected.POST("/shifts/open", h.OpenShift)
+	protected.POST("/shifts/close", h.CloseShift)
 
 	// Checkout ACID + Idempotency
 	protected.POST("/transactions/checkout", h.Checkout)
@@ -46,6 +47,14 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	// Immutable Stock Ledger (penjualan, retur, opname, restok)
 	protected.GET("/stock/movements", h.ListStockMovements)
 	protected.POST("/stock/movements", spvOrAdmin, h.RecordStockMovement)
+
+	// Diskon, Kupon, & Paket Bundle
+	protected.GET("/promotions", h.ListPromotions)
+	protected.GET("/promotions/:id", h.GetPromotion)
+	protected.POST("/promotions", adminOnly, h.CreatePromotion)
+	protected.PUT("/promotions/:id", adminOnly, h.UpdatePromotion)
+	protected.DELETE("/promotions/:id", adminOnly, h.DeletePromotion)
+	protected.POST("/promotions/evaluate", h.EvaluatePromotions)
 }
 
 func (h *Handler) ListCategories(c *gin.Context) {
@@ -205,6 +214,21 @@ func (h *Handler) OpenShift(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"data": sh})
 }
 
+func (h *Handler) CloseShift(c *gin.Context) {
+	var req CloseShiftRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	claims := auth.CurrentClaims(c)
+	res, err := h.store.CloseShift(c.Request.Context(), claims.UserID, req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": res})
+}
+
 func (h *Handler) Checkout(c *gin.Context) {
 	idemKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	if idemKey == "" {
@@ -218,6 +242,31 @@ func (h *Handler) Checkout(c *gin.Context) {
 	}
 
 	claims := auth.CurrentClaims(c)
+	promos, err := h.store.ListPromotions(c.Request.Context(), true)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	if len(promos) > 0 || strings.TrimSpace(req.CouponCode) != "" {
+		eval, err := h.evaluateCartItems(c, req.Items, promos, req.CouponCode)
+		if err != nil {
+			writeErr(c, err)
+			return
+		}
+		for i := range req.Items {
+			req.Items[i].DiscountAmount = eval.Items[i].DiscountAmount
+		}
+		req.DiscountAmount = eval.TotalOrderDiscount
+		if eval.AppliedCoupon != "" {
+			tag := "[KUPON: " + eval.AppliedCoupon + "]"
+			if strings.TrimSpace(req.Notes) == "" {
+				req.Notes = tag
+			} else {
+				req.Notes = strings.TrimSpace(req.Notes) + " " + tag
+			}
+		}
+	}
+
 	res, err := h.store.Checkout(c.Request.Context(), idemKey, claims.UserID, req)
 	if err != nil {
 		writeErr(c, err)
@@ -257,6 +306,119 @@ func (h *Handler) ListStockMovements(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": rows})
 }
 
+func (h *Handler) ListPromotions(c *gin.Context) {
+	rows, err := h.store.ListPromotions(c.Request.Context(), c.Query("active_only") == "true")
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": rows})
+}
+
+func (h *Handler) GetPromotion(c *gin.Context) {
+	id, err := parseIDParam(c, "id")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_ID", "id promo tidak valid"))
+		return
+	}
+	p, err := h.store.GetPromotion(c.Request.Context(), id)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": p})
+}
+
+func (h *Handler) CreatePromotion(c *gin.Context) {
+	var req PromotionUpsertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	if err := ValidatePromotionRequest(req); err != nil {
+		writeErr(c, err)
+		return
+	}
+	claims := auth.CurrentClaims(c)
+	id, err := h.store.CreatePromotion(c.Request.Context(), claims.UserID, req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"data": gin.H{"id": id, "name": strings.TrimSpace(req.Name)}})
+}
+
+func (h *Handler) UpdatePromotion(c *gin.Context) {
+	id, err := parseIDParam(c, "id")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_ID", "id promo tidak valid"))
+		return
+	}
+	var req PromotionUpsertRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	if err := ValidatePromotionRequest(req); err != nil {
+		writeErr(c, err)
+		return
+	}
+	if err := h.store.UpdatePromotion(c.Request.Context(), id, req); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"id": id, "name": strings.TrimSpace(req.Name)}})
+}
+
+func (h *Handler) DeletePromotion(c *gin.Context) {
+	id, err := parseIDParam(c, "id")
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_ID", "id promo tidak valid"))
+		return
+	}
+	if err := h.store.DeletePromotion(c.Request.Context(), id); err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": gin.H{"deleted": true, "id": id}})
+}
+
+func (h *Handler) EvaluatePromotions(c *gin.Context) {
+	var req PromoEvalRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	promos, err := h.store.ListPromotions(c.Request.Context(), true)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	eval, err := h.evaluateCartItems(c, req.Items, promos, req.CouponCode)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": eval})
+}
+
+func (h *Handler) evaluateCartItems(c *gin.Context, items []CheckoutItemRequest, promos []Promotion, couponCode string) (PromoEvaluation, error) {
+	evalItems := make([]PromoEvalItem, 0, len(items))
+	for _, it := range items {
+		p, err := h.store.GetProduct(c.Request.Context(), it.ProductID)
+		if err != nil {
+			return PromoEvaluation{}, err
+		}
+		evalItems = append(evalItems, PromoEvalItem{
+			ProductID: p.ID,
+			Qty:       it.Qty,
+			UnitPrice: p.Price,
+			IsTaxable: p.IsTaxable,
+		})
+	}
+	return EvaluatePromotions(evalItems, promos, couponCode, time.Now())
+}
+
 func parseIDParam(c *gin.Context, key string) (int64, error) {
 	id, err := strconv.ParseInt(c.Param(key), 10, 64)
 	if err != nil || id <= 0 {
@@ -272,7 +434,7 @@ func errBody(code, msg string) gin.H {
 func writeErr(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		c.JSON(http.StatusNotFound, errBody("NOT_FOUND", err.Error()))
+		c.JSON(http.StatusNotFound, errBody("NOT_FOUND", "produk atau data tidak ditemukan di database"))
 	case errors.Is(err, ErrConflict):
 		c.JSON(http.StatusConflict, errBody("CONFLICT", "data duplikat atau konflik status"))
 	case errors.Is(err, ErrShiftNotOpen):
@@ -283,6 +445,10 @@ func writeErr(c *gin.Context, err error) {
 		c.JSON(http.StatusUnprocessableEntity, errBody("INSUFFICIENT_PAYMENT", "nominal pembayaran kurang"))
 	case errors.Is(err, ErrInvalidMovement):
 		c.JSON(http.StatusBadRequest, errBody("INVALID_MOVEMENT", err.Error()))
+	case errors.Is(err, ErrInvalidPromotion):
+		c.JSON(http.StatusBadRequest, errBody("INVALID_PROMOTION", err.Error()))
+	case errors.Is(err, ErrInvalidCoupon):
+		c.JSON(http.StatusUnprocessableEntity, errBody("INVALID_COUPON", err.Error()))
 	default:
 		slog.Error("pos handler internal error", "err", err)
 		c.JSON(http.StatusInternalServerError, errBody("INTERNAL_ERROR", "terjadi kesalahan pada server"))

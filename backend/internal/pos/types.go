@@ -12,6 +12,18 @@ var (
 	ErrInsufficientStock   = errors.New("insufficient stock")
 	ErrInsufficientPayment = errors.New("insufficient payment")
 	ErrInvalidMovement     = errors.New("invalid stock movement")
+	ErrInvalidCoupon       = errors.New("invalid or expired coupon")
+	ErrInvalidPromotion    = errors.New("invalid promotion")
+)
+
+const (
+	PromoItemDiscount  = "ITEM_DISCOUNT"
+	PromoOrderDiscount = "ORDER_DISCOUNT"
+	PromoCoupon        = "COUPON"
+	PromoBundle        = "BUNDLE"
+
+	DiscountNominal = "NOMINAL"
+	DiscountPercent = "PERCENT"
 )
 
 type Category struct {
@@ -78,6 +90,7 @@ type CheckoutRequest struct {
 	PaymentMethod  string                `json:"payment_method" binding:"required,oneof=CASH QRIS DEBIT CREDIT EWALLET MIXED"`
 	PaidAmount     int64                 `json:"paid_amount" binding:"gte=0"`
 	DiscountAmount int64                 `json:"discount_amount" binding:"gte=0"`
+	CouponCode     string                `json:"coupon_code"`
 	Notes          string                `json:"notes"`
 	Items          []CheckoutItemRequest `json:"items" binding:"required,min=1,dive"`
 }
@@ -134,4 +147,104 @@ type Shift struct {
 type OpenShiftRequest struct {
 	OpeningCash int64  `json:"opening_cash" binding:"gte=0"`
 	Notes       string `json:"notes"`
+}
+
+type CloseShiftRequest struct {
+	ClosingCash int64  `json:"closing_cash" binding:"gte=0"`
+	Notes       string `json:"notes"`
+}
+
+type CloseShiftResult struct {
+	ID               int64     `json:"id"`
+	CashierID        int64     `json:"cashier_id"`
+	OpenedAt         time.Time `json:"opened_at"`
+	ClosedAt         time.Time `json:"closed_at"`
+	OpeningCash      int64     `json:"opening_cash"`
+	CashSales        int64     `json:"cash_sales"`
+	QrisSales        int64     `json:"qris_sales"`
+	TransactionCount int64     `json:"transaction_count"`
+	ExpectedCash     int64     `json:"expected_cash"`
+	ClosingCash      int64     `json:"closing_cash"`
+	CashVariance     int64     `json:"cash_variance"`
+	Status           string    `json:"status"`
+}
+
+type BundleItem struct {
+	ProductID   int64  `db:"PRODUCT_ID" json:"product_id"`
+	ProductName string `db:"PRODUCT_NAME" json:"product_name,omitempty"`
+	Qty         int64  `db:"QTY" json:"qty"`
+}
+
+type BundleItemInput struct {
+	ProductID int64 `json:"product_id" binding:"required"`
+	Qty       int64 `json:"qty" binding:"required,gt=0"`
+}
+
+type Promotion struct {
+	ID              int64        `db:"ID" json:"id"`
+	Name            string       `db:"NAME" json:"name"`
+	PromoType       string       `db:"PROMO_TYPE" json:"promo_type"`
+	DiscountType    *string      `db:"DISCOUNT_TYPE" json:"discount_type"`
+	DiscountValue   int64        `db:"DISCOUNT_VALUE" json:"discount_value"`
+	BundlePrice     *int64       `db:"BUNDLE_PRICE" json:"bundle_price"`
+	TargetProductID *int64       `db:"TARGET_PRODUCT_ID" json:"target_product_id"`
+	CouponCode      *string      `db:"COUPON_CODE" json:"coupon_code"`
+	MinSubtotal     int64        `db:"MIN_SUBTOTAL" json:"min_subtotal"`
+	MaxDiscount     *int64       `db:"MAX_DISCOUNT" json:"max_discount"`
+	StartsAt        time.Time    `db:"STARTS_AT" json:"starts_at"`
+	EndsAt          time.Time    `db:"ENDS_AT" json:"ends_at"`
+	IsActive        bool         `db:"IS_ACTIVE" json:"is_active"`
+	BundleItems     []BundleItem `db:"-" json:"bundle_items"`
+	UpdatedAt       time.Time    `db:"UPDATED_AT" json:"updated_at"`
+}
+
+type PromotionUpsertRequest struct {
+	Name            string            `json:"name" binding:"required"`
+	PromoType       string            `json:"promo_type" binding:"required,oneof=ITEM_DISCOUNT ORDER_DISCOUNT COUPON BUNDLE"`
+	DiscountType    *string           `json:"discount_type"`
+	DiscountValue   int64             `json:"discount_value" binding:"gte=0"`
+	BundlePrice     *int64            `json:"bundle_price"`
+	TargetProductID *int64            `json:"target_product_id"`
+	CouponCode      *string           `json:"coupon_code"`
+	MinSubtotal     int64             `json:"min_subtotal" binding:"gte=0"`
+	MaxDiscount     *int64            `json:"max_discount"`
+	StartsAt        time.Time         `json:"starts_at" binding:"required"`
+	EndsAt          time.Time         `json:"ends_at" binding:"required"`
+	IsActive        *bool             `json:"is_active"`
+	BundleItems     []BundleItemInput `json:"bundle_items"`
+}
+
+type PromoEvalItem struct {
+	ProductID      int64 `json:"product_id"`
+	Qty            int64 `json:"qty"`
+	UnitPrice      int64 `json:"unit_price"`
+	IsTaxable      bool  `json:"is_taxable"`
+	DiscountAmount int64 `json:"discount_amount"`
+}
+
+type PromoEvalRequest struct {
+	CouponCode string                `json:"coupon_code"`
+	Items      []CheckoutItemRequest `json:"items" binding:"required,min=1,dive"`
+}
+
+type AppliedPromo struct {
+	PromotionID int64  `json:"promotion_id"`
+	Name        string `json:"name"`
+	PromoType   string `json:"promo_type"`
+	Amount      int64  `json:"amount"`
+	CouponCode  string `json:"coupon_code,omitempty"`
+}
+
+type PromoEvaluation struct {
+	Items              []PromoEvalItem `json:"items"`
+	Subtotal           int64           `json:"subtotal"`
+	ItemDiscount       int64           `json:"item_discount"`
+	BundleDiscount     int64           `json:"bundle_discount"`
+	OrderDiscount      int64           `json:"order_discount"`
+	CouponDiscount     int64           `json:"coupon_discount"`
+	TotalOrderDiscount int64           `json:"total_order_discount"`
+	Tax                int64           `json:"tax"`
+	Total              int64           `json:"total"`
+	AppliedPromos      []AppliedPromo  `json:"applied_promos"`
+	AppliedCoupon      string          `json:"applied_coupon,omitempty"`
 }

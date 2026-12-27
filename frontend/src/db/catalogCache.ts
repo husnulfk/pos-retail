@@ -55,6 +55,10 @@ export async function hydrateCatalogIndex(): Promise<number> {
   return productsById.size
 }
 
+export function hasProductInCatalog(productId: number): boolean {
+  return productsById.has(productId)
+}
+
 /** Synchronous O(1) barcode/SKU lookup from in-memory index hydrated by IndexedDB. */
 export function findByBarcodeSync(code: string): CatalogProduct | undefined {
   const key = normalizeCode(code)
@@ -169,13 +173,21 @@ export interface SyncCatalogResult {
 
 export async function syncCatalogFromApi(
   token: string,
-  options: { baseUrl?: string; limit?: number; fetchFn?: typeof fetch } = {},
+  options: {
+    baseUrl?: string
+    limit?: number
+    fetchFn?: typeof fetch
+    fullResync?: boolean
+  } = {},
 ): Promise<SyncCatalogResult> {
   const baseUrl = options.baseUrl ?? '/api/v1'
   const limit = options.limit ?? 500
   const fetchFn = options.fetchFn ?? fetch
 
-  if (!hydrated) {
+  if (options.fullResync) {
+    await clearCatalogCache()
+    hydrated = true
+  } else if (!hydrated) {
     await hydrateCatalogIndex()
   }
 

@@ -21,6 +21,8 @@ type stubStore struct {
 	idem     map[string]CheckoutResult
 	movs     []StockMovement
 	shifts   map[int64]Shift
+	promos   map[int64]Promotion
+	lastChk  CheckoutRequest
 }
 
 func newStubStore() *stubStore {
@@ -31,6 +33,7 @@ func newStubStore() *stubStore {
 		},
 		idem:   map[string]CheckoutResult{},
 		shifts: map[int64]Shift{},
+		promos: map[int64]Promotion{},
 	}
 }
 
@@ -69,15 +72,19 @@ func (s *stubStore) Checkout(_ context.Context, key string, _ int64, req Checkou
 		prev.IsReplay = true
 		return prev, nil
 	}
+	s.lastChk = req
 	p := s.products[req.Items[0].ProductID]
 	if p.StockQty < req.Items[0].Qty {
 		return CheckoutResult{}, ErrInsufficientStock
 	}
-	total := p.Price * req.Items[0].Qty
+	total := p.Price*req.Items[0].Qty - req.Items[0].DiscountAmount - req.DiscountAmount
+	if total < 0 {
+		total = 0
+	}
 	if req.PaidAmount < total {
 		return CheckoutResult{}, ErrInsufficientPayment
 	}
-	res := CheckoutResult{TransactionID: 9001, ReceiptNo: "INV-TEST-01", SubtotalAmount: total, TotalAmount: total, ChangeAmount: req.PaidAmount - total}
+	res := CheckoutResult{TransactionID: 9001, ReceiptNo: "INV-TEST-01", SubtotalAmount: p.Price * req.Items[0].Qty, TotalAmount: total, ChangeAmount: req.PaidAmount - total}
 	s.idem[key] = res
 	return res, nil
 }
@@ -113,6 +120,82 @@ func (s *stubStore) OpenShift(_ context.Context, cashierID int64, req OpenShiftR
 	s.shifts[cashierID] = sh
 	return sh, nil
 }
+func (s *stubStore) CloseShift(_ context.Context, cashierID int64, req CloseShiftRequest) (CloseShiftResult, error) {
+	sh, ok := s.shifts[cashierID]
+	if !ok {
+		return CloseShiftResult{}, ErrShiftNotOpen
+	}
+	delete(s.shifts, cashierID)
+	expected := sh.OpeningCash
+	return CloseShiftResult{
+		ID:           sh.ID,
+		CashierID:    cashierID,
+		OpenedAt:     sh.OpenedAt,
+		ClosedAt:     time.Now(),
+		OpeningCash:  sh.OpeningCash,
+		ExpectedCash: expected,
+		ClosingCash:  req.ClosingCash,
+		CashVariance: req.ClosingCash - expected,
+		Status:       "CLOSED",
+	}, nil
+}
+func (s *stubStore) ListPromotions(_ context.Context, activeOnly bool) ([]Promotion, error) {
+	now := time.Now()
+	out := make([]Promotion, 0, len(s.promos))
+	for _, p := range s.promos {
+		if activeOnly && (!p.IsActive || now.Before(p.StartsAt) || now.After(p.EndsAt)) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+func (s *stubStore) GetPromotion(_ context.Context, id int64) (Promotion, error) {
+	p, ok := s.promos[id]
+	if !ok {
+		return Promotion{}, ErrNotFound
+	}
+	return p, nil
+}
+func (s *stubStore) CreatePromotion(_ context.Context, _ int64, req PromotionUpsertRequest) (int64, error) {
+	id := int64(len(s.promos) + 1)
+	active := true
+	if req.IsActive != nil {
+		active = *req.IsActive
+	}
+	s.promos[id] = Promotion{
+		ID: id, Name: req.Name, PromoType: req.PromoType,
+		DiscountType: req.DiscountType, DiscountValue: req.DiscountValue,
+		BundlePrice: req.BundlePrice, TargetProductID: req.TargetProductID,
+		CouponCode: req.CouponCode, MinSubtotal: req.MinSubtotal, MaxDiscount: req.MaxDiscount,
+		StartsAt: req.StartsAt, EndsAt: req.EndsAt, IsActive: active,
+	}
+	return id, nil
+}
+func (s *stubStore) UpdatePromotion(_ context.Context, id int64, req PromotionUpsertRequest) error {
+	if _, ok := s.promos[id]; !ok {
+		return ErrNotFound
+	}
+	active := true
+	if req.IsActive != nil {
+		active = *req.IsActive
+	}
+	s.promos[id] = Promotion{
+		ID: id, Name: req.Name, PromoType: req.PromoType,
+		DiscountType: req.DiscountType, DiscountValue: req.DiscountValue,
+		BundlePrice: req.BundlePrice, TargetProductID: req.TargetProductID,
+		CouponCode: req.CouponCode, MinSubtotal: req.MinSubtotal, MaxDiscount: req.MaxDiscount,
+		StartsAt: req.StartsAt, EndsAt: req.EndsAt, IsActive: active,
+	}
+	return nil
+}
+func (s *stubStore) DeletePromotion(_ context.Context, id int64) error {
+	if _, ok := s.promos[id]; !ok {
+		return ErrNotFound
+	}
+	delete(s.promos, id)
+	return nil
+}
 
 func TestPOSHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -122,7 +205,8 @@ func TestPOSHandlers(t *testing.T) {
 	adminTok, _, _ := tm.Sign(auth.User{ID: 1, Username: "admin", Role: auth.RoleAdmin})
 
 	r := gin.New()
-	NewHandler(newStubStore()).RegisterRoutes(r.Group("/api/v1"), tm)
+	store := newStubStore()
+	NewHandler(store).RegisterRoutes(r.Group("/api/v1"), tm)
 
 	doReq := func(method, path, token, idemKey string, payload any) *httptest.ResponseRecorder {
 		var body bytes.Buffer
@@ -142,12 +226,18 @@ func TestPOSHandlers(t *testing.T) {
 		return rec
 	}
 
-	// 1. Shift open & current
+	// 1. Shift open, current & close
 	if rec := doReq(http.MethodGet, "/api/v1/shifts/current", cashierTok, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("get current shift: got %d, want 200", rec.Code)
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/shifts/open", cashierTok, "", map[string]any{"opening_cash": 200000}); rec.Code != http.StatusCreated {
 		t.Fatalf("open shift: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/close", cashierTok, "", map[string]any{"closing_cash": 200000}); rec.Code != http.StatusOK {
+		t.Fatalf("close shift: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/close", cashierTok, "", map[string]any{"closing_cash": 200000}); rec.Code != http.StatusConflict {
+		t.Fatalf("close shift when none open: got %d, want 409", rec.Code)
 	}
 
 	// 2. Catalog sync & Product RBAC
@@ -194,5 +284,44 @@ func TestPOSHandlers(t *testing.T) {
 	}
 	if rec := doReq(http.MethodGet, "/api/v1/stock/movements?product_id=101", spvTok, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("list stock movements: got %d, want 200", rec.Code)
+	}
+
+	// 4. Promotions RBAC, Evaluate & Checkout Coupon Enforcement
+	promoReq := map[string]any{
+		"name": "Kupon Hemat 2K", "promo_type": "COUPON",
+		"discount_type": "NOMINAL", "discount_value": 2000,
+		"coupon_code": "HEMAT2K", "min_subtotal": 4000,
+		"starts_at": time.Now().Add(-time.Hour).Format(time.RFC3339),
+		"ends_at":   time.Now().Add(time.Hour).Format(time.RFC3339),
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/promotions", cashierTok, "", promoReq); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier create promo: got %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/promotions", adminTok, "", promoReq); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create promo: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/promotions?active_only=true", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("list active promos: got %d, want 200", rec.Code)
+	}
+	evalReq := map[string]any{"coupon_code": "HEMAT2K", "items": []map[string]any{{"product_id": 101, "qty": 2}}}
+	if rec := doReq(http.MethodPost, "/api/v1/promotions/evaluate", cashierTok, "", evalReq); rec.Code != http.StatusOK {
+		t.Fatalf("evaluate promo: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	badCouponChk := map[string]any{
+		"shift_id": 12, "payment_method": "CASH", "paid_amount": 10000, "coupon_code": "INVALID",
+		"items": []map[string]any{{"product_id": 101, "qty": 2}},
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "uuid-bad-cpn", badCouponChk); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid coupon checkout: got %d, want 422 (%s)", rec.Code, rec.Body.String())
+	}
+	goodCouponChk := map[string]any{
+		"shift_id": 12, "payment_method": "CASH", "paid_amount": 10000, "coupon_code": "HEMAT2K",
+		"items": []map[string]any{{"product_id": 101, "qty": 2}},
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/checkout", cashierTok, "uuid-good-cpn", goodCouponChk); rec.Code != http.StatusCreated {
+		t.Fatalf("valid coupon checkout: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if store.lastChk.DiscountAmount != 2000 {
+		t.Fatalf("checkout discount = %d, want 2000", store.lastChk.DiscountAmount)
 	}
 }

@@ -30,6 +30,13 @@ type Store interface {
 
 	GetActiveShift(ctx context.Context, cashierID int64) (*Shift, error)
 	OpenShift(ctx context.Context, cashierID int64, req OpenShiftRequest) (Shift, error)
+	CloseShift(ctx context.Context, cashierID int64, req CloseShiftRequest) (CloseShiftResult, error)
+
+	ListPromotions(ctx context.Context, activeOnly bool) ([]Promotion, error)
+	GetPromotion(ctx context.Context, id int64) (Promotion, error)
+	CreatePromotion(ctx context.Context, userID int64, req PromotionUpsertRequest) (int64, error)
+	UpdatePromotion(ctx context.Context, id int64, req PromotionUpsertRequest) error
+	DeletePromotion(ctx context.Context, id int64) error
 }
 
 type OracleStore struct {
@@ -327,6 +334,67 @@ func (s *OracleStore) OpenShift(ctx context.Context, cashierID int64, req OpenSh
 	return sh, nil
 }
 
+func (s *OracleStore) CloseShift(ctx context.Context, cashierID int64, req CloseShiftRequest) (CloseShiftResult, error) {
+	sh, err := s.GetActiveShift(ctx, cashierID)
+	if err != nil {
+		return CloseShiftResult{}, err
+	}
+	if sh == nil {
+		return CloseShiftResult{}, ErrShiftNotOpen
+	}
+
+	var stats struct {
+		CashSales int64 `db:"CASH_SALES"`
+		QrisSales int64 `db:"QRIS_SALES"`
+		TrxCount  int64 `db:"TRX_COUNT"`
+	}
+	if err := s.db.GetContext(ctx, &stats, `
+		SELECT NVL(SUM(CASE WHEN payment_method = 'CASH' THEN total_amount ELSE 0 END), 0) AS cash_sales,
+		       NVL(SUM(CASE WHEN payment_method = 'QRIS' THEN total_amount ELSE 0 END), 0) AS qris_sales,
+		       COUNT(*) AS trx_count
+		  FROM transactions
+		 WHERE shift_id = :1 AND status = 'COMPLETED'`, sh.ID); err != nil {
+		return CloseShiftResult{}, err
+	}
+
+	expectedCash := sh.OpeningCash + stats.CashSales
+	variance := req.ClosingCash - expectedCash
+	closedAt := time.Now()
+
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE shifts
+		   SET closed_at     = SYSTIMESTAMP,
+		       closing_cash  = :1,
+		       expected_cash = :2,
+		       cash_variance = :3,
+		       status        = 'CLOSED',
+		       notes         = NVL(:4, notes)
+		 WHERE id = :5 AND status = 'OPEN'`,
+		req.ClosingCash, expectedCash, variance, nullableStr(&req.Notes), sh.ID,
+	)
+	if err != nil {
+		return CloseShiftResult{}, mapOracleErr(err)
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return CloseShiftResult{}, ErrShiftNotOpen
+	}
+
+	return CloseShiftResult{
+		ID:               sh.ID,
+		CashierID:        sh.CashierID,
+		OpenedAt:         sh.OpenedAt,
+		ClosedAt:         closedAt,
+		OpeningCash:      sh.OpeningCash,
+		CashSales:        stats.CashSales,
+		QrisSales:        stats.QrisSales,
+		TransactionCount: stats.TrxCount,
+		ExpectedCash:     expectedCash,
+		ClosingCash:      req.ClosingCash,
+		CashVariance:     variance,
+		Status:           "CLOSED",
+	}, nil
+}
+
 func mapOracleErr(err error) error {
 	if err == nil {
 		return nil
@@ -376,4 +444,209 @@ func nullableStr(v *string) any {
 		return nil
 	}
 	return strings.TrimSpace(*v)
+}
+
+func nullableUpperStr(v *string) any {
+	if v == nil || strings.TrimSpace(*v) == "" {
+		return nil
+	}
+	return strings.ToUpper(strings.TrimSpace(*v))
+}
+
+func nullableInt64(v *int64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+const promoSelectCols = `
+	id, name, promo_type, discount_type, discount_value, bundle_price,
+	target_product_id, coupon_code, min_subtotal, max_discount,
+	starts_at, ends_at, is_active, updated_at`
+
+func (s *OracleStore) attachBundleItems(ctx context.Context, promos []Promotion) error {
+	if len(promos) == 0 {
+		return nil
+	}
+	hasBundle := false
+	for i := range promos {
+		if promos[i].BundleItems == nil {
+			promos[i].BundleItems = []BundleItem{}
+		}
+		if promos[i].PromoType == PromoBundle {
+			hasBundle = true
+		}
+	}
+	if !hasBundle {
+		return nil
+	}
+
+	type row struct {
+		PromotionID int64  `db:"PROMOTION_ID"`
+		ProductID   int64  `db:"PRODUCT_ID"`
+		ProductName string `db:"PRODUCT_NAME"`
+		Qty         int64  `db:"QTY"`
+	}
+	var rows []row
+	if err := s.db.SelectContext(ctx, &rows, `
+		SELECT bi.promotion_id, bi.product_id, p.name AS product_name, bi.qty
+		  FROM promotion_bundle_items bi
+		  JOIN products p ON p.id = bi.product_id
+		 ORDER BY bi.promotion_id ASC, bi.id ASC`); err != nil {
+		return err
+	}
+
+	byPromo := make(map[int64][]BundleItem)
+	for _, r := range rows {
+		byPromo[r.PromotionID] = append(byPromo[r.PromotionID], BundleItem{
+			ProductID:   r.ProductID,
+			ProductName: r.ProductName,
+			Qty:         r.Qty,
+		})
+	}
+	for i := range promos {
+		if items, ok := byPromo[promos[i].ID]; ok {
+			promos[i].BundleItems = items
+		}
+	}
+	return nil
+}
+
+func (s *OracleStore) ListPromotions(ctx context.Context, activeOnly bool) ([]Promotion, error) {
+	query := `SELECT ` + promoSelectCols + ` FROM promotions`
+	if activeOnly {
+		query += ` WHERE is_active = 1 AND starts_at <= SYSTIMESTAMP AND ends_at >= SYSTIMESTAMP`
+	}
+	query += ` ORDER BY updated_at DESC, id DESC`
+
+	var rows []Promotion
+	if err := s.db.SelectContext(ctx, &rows, query); err != nil {
+		return nil, err
+	}
+	if err := s.attachBundleItems(ctx, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s *OracleStore) GetPromotion(ctx context.Context, id int64) (Promotion, error) {
+	var p Promotion
+	err := s.db.GetContext(ctx, &p, `SELECT `+promoSelectCols+` FROM promotions WHERE id = :1`, id)
+	if err == sql.ErrNoRows {
+		return Promotion{}, ErrNotFound
+	}
+	if err != nil {
+		return Promotion{}, err
+	}
+	rows := []Promotion{p}
+	if err := s.attachBundleItems(ctx, rows); err != nil {
+		return Promotion{}, err
+	}
+	return rows[0], nil
+}
+
+func (s *OracleStore) CreatePromotion(ctx context.Context, userID int64, req PromotionUpsertRequest) (int64, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var id int64
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO promotions (
+			name, promo_type, discount_type, discount_value, bundle_price,
+			target_product_id, coupon_code, min_subtotal, max_discount,
+			starts_at, ends_at, is_active, created_by
+		) VALUES (:1, :2, :3, :4, :5, :6, :7, :8, :9, :10, :11, :12, :13)
+		RETURNING id INTO :14`,
+		strings.TrimSpace(req.Name), req.PromoType, nullableUpperStr(req.DiscountType),
+		req.DiscountValue, nullableInt64(req.BundlePrice), nullableInt64(req.TargetProductID),
+		nullableUpperStr(req.CouponCode), req.MinSubtotal, nullableInt64(req.MaxDiscount),
+		req.StartsAt, req.EndsAt, boolToInt(req.IsActive, true), userID,
+		sql.Out{Dest: &id},
+	)
+	if err != nil {
+		return 0, mapOracleErr(err)
+	}
+
+	if req.PromoType == PromoBundle {
+		for _, bi := range req.BundleItems {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO promotion_bundle_items (promotion_id, product_id, qty) VALUES (:1, :2, :3)`,
+				id, bi.ProductID, bi.Qty,
+			); err != nil {
+				return 0, mapOracleErr(err)
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, mapOracleErr(err)
+	}
+	return id, nil
+}
+
+func (s *OracleStore) UpdatePromotion(ctx context.Context, id int64, req PromotionUpsertRequest) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE promotions
+		   SET name              = :1,
+		       promo_type        = :2,
+		       discount_type     = :3,
+		       discount_value    = :4,
+		       bundle_price      = :5,
+		       target_product_id = :6,
+		       coupon_code       = :7,
+		       min_subtotal      = :8,
+		       max_discount      = :9,
+		       starts_at         = :10,
+		       ends_at           = :11,
+		       is_active         = :12,
+		       updated_at        = SYSTIMESTAMP
+		 WHERE id = :13`,
+		strings.TrimSpace(req.Name), req.PromoType, nullableUpperStr(req.DiscountType),
+		req.DiscountValue, nullableInt64(req.BundlePrice), nullableInt64(req.TargetProductID),
+		nullableUpperStr(req.CouponCode), req.MinSubtotal, nullableInt64(req.MaxDiscount),
+		req.StartsAt, req.EndsAt, boolToInt(req.IsActive, true), id,
+	)
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM promotion_bundle_items WHERE promotion_id = :1`, id); err != nil {
+		return mapOracleErr(err)
+	}
+	if req.PromoType == PromoBundle {
+		for _, bi := range req.BundleItems {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO promotion_bundle_items (promotion_id, product_id, qty) VALUES (:1, :2, :3)`,
+				id, bi.ProductID, bi.Qty,
+			); err != nil {
+				return mapOracleErr(err)
+			}
+		}
+	}
+
+	return mapOracleErr(tx.Commit())
+}
+
+func (s *OracleStore) DeletePromotion(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM promotions WHERE id = :1`, id)
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

@@ -11,6 +11,7 @@ export interface CheckoutPayload {
   payment_method: PaymentMethod
   paid_amount: number
   discount_amount: number
+  coupon_code?: string
   notes: string
   items: CheckoutItemPayload[]
 }
