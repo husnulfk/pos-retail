@@ -7,10 +7,7 @@ interface HoldListModalProps {
   onFeedback: (msg: string) => void
 }
 
-export function HoldListModal({
-  onClose,
-  onFeedback,
-}: HoldListModalProps) {
+export function HoldListModal({ onClose, onFeedback }: HoldListModalProps) {
   const items = useCartStore((s) => s.items)
   const heldCarts = useCartStore((s) => s.heldCarts)
   const holdCurrentCart = useCartStore((s) => s.holdCurrentCart)
@@ -35,7 +32,7 @@ export function HoldListModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/50 p-4 pt-16"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-md-scrim/45 p-4 pt-12 sm:pt-16"
       role="dialog"
       aria-modal="true"
       aria-labelledby="hold-modal-title"
@@ -49,15 +46,15 @@ export function HoldListModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-          <div className="flex items-center gap-2">
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+      <div className="w-full max-w-xl overflow-hidden rounded-[28px] bg-md-surface-container-lowest shadow-xl">
+        <div className="flex items-center justify-between border-b border-md-outline-variant/60 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <kbd className="rounded-md bg-md-surface-container-high px-2 py-0.5 font-mono text-xs font-semibold text-md-on-surface-variant">
               F8
             </kbd>
             <h2
               id="hold-modal-title"
-              className="text-sm font-semibold text-slate-900"
+              className="text-base font-medium text-md-on-surface"
             >
               Hold &amp; Antrian Transaksi
             </h2>
@@ -65,7 +62,7 @@ export function HoldListModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="rounded-full px-3 py-1.5 text-xs font-medium text-md-on-surface-variant transition-colors hover:bg-md-surface-container"
           >
             Esc
           </button>
@@ -74,28 +71,32 @@ export function HoldListModal({
         {items.length > 0 && (
           <form
             onSubmit={handlePark}
-            className="flex items-center gap-2 border-b border-slate-200 bg-amber-50/70 p-3"
+            className="flex items-center gap-2.5 border-b border-md-outline-variant/50 bg-md-tertiary-container/45 p-4"
           >
+            <label htmlFor="hold-label-input" className="sr-only">
+              Catatan hold transaksi
+            </label>
             <input
+              id="hold-label-input"
               ref={inputRef}
               type="text"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
               placeholder="Catatan hold (opsional, mis. Ibu Sari)..."
-              className="flex-1 rounded-lg border border-amber-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+              className="h-11 flex-1 rounded-xl border border-md-outline bg-md-surface-container-lowest px-3.5 text-sm text-md-on-surface placeholder:text-md-on-surface-variant/70 focus:border-2 focus:border-md-primary focus:outline-none"
             />
             <button
               type="submit"
-              className="shrink-0 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-800"
+              className="h-11 shrink-0 rounded-full bg-md-primary px-5 text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
             >
               Simpan Hold
             </button>
           </form>
         )}
 
-        <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+        <div className="max-h-80 divide-y divide-md-outline-variant/40 overflow-y-auto">
           {heldCarts.length === 0 ? (
-            <div className="px-4 py-10 text-center text-sm text-slate-500">
+            <div className="px-6 py-12 text-center text-sm text-md-on-surface-variant">
               Belum ada transaksi yang ditahan (Hold).
             </div>
           ) : (
@@ -108,15 +109,15 @@ export function HoldListModal({
               return (
                 <div
                   key={held.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
+                  className="flex items-center justify-between gap-3 px-6 py-3.5"
                 >
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-slate-900">
+                    <p className="truncate text-sm font-medium text-md-on-surface">
                       {held.label}
                     </p>
-                    <p className="text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-md-on-surface-variant">
                       {held.id} · {timeStr} · {totals.itemCount} item ·{' '}
-                      <span className="font-mono font-semibold text-slate-700 tabular-nums">
+                      <span className="font-mono font-semibold text-md-on-surface tabular-nums">
                         {formatIDR(totals.total)}
                       </span>
                     </p>
@@ -129,14 +130,14 @@ export function HoldListModal({
                         onFeedback(`Melanjutkan transaksi "${held.label}".`)
                         onClose()
                       }}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="h-9 rounded-full bg-md-secondary-container px-4 text-xs font-medium text-md-on-secondary-container transition-colors hover:brightness-95"
                     >
                       Lanjutkan
                     </button>
                     <button
                       type="button"
                       onClick={() => deleteHeldCart(held.id)}
-                      className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-red-50 hover:text-red-700"
+                      className="h-9 rounded-full px-3 text-xs font-medium text-md-error transition-colors hover:bg-md-error-container/60"
                     >
                       Hapus
                     </button>

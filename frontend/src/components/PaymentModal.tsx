@@ -66,7 +66,7 @@ function QrisVisual({ seed }: { seed: string }) {
   return (
     <svg
       viewBox={`0 0 ${size} ${size}`}
-      className="h-44 w-44 rounded-lg border border-slate-200 bg-white p-2"
+      className="h-44 w-44 rounded-2xl border border-md-outline-variant bg-md-surface-container-lowest p-2.5"
       role="img"
       aria-label={`Kode QRIS referensi ${seed}`}
     >
@@ -81,7 +81,7 @@ function QrisVisual({ seed }: { seed: string }) {
             y={y}
             width={1}
             height={1}
-            fill="#0f172a"
+            fill="#161d1c"
           />
         )
       })}
@@ -142,36 +142,26 @@ export function PaymentModal({
 
   async function handleConfirmPayment() {
     if (!canPay) return
+    if (!token) {
+      setError('Sesi kasir berakhir. Silakan login kembali.')
+      return
+    }
     setSubmitting(true)
     setError(null)
 
     try {
-      let result: CheckoutReceipt
-      if (token) {
-        result = await submitCheckout(token, idemKey, {
-          shift_id: shiftId,
-          payment_method: method,
-          paid_amount: paidNumeric,
-          discount_amount: discountAmount,
-          notes: notes.trim(),
-          items: items.map((item) => ({
-            product_id: item.productId,
-            qty: item.quantity,
-            discount_amount: item.discountAmount,
-          })),
-        })
-      } else {
-        // shortcut: local preview receipt when cashier has not signed in to backend API; remove once login screen gates POS access.
-        result = {
-          id: Date.now(),
-          receipt_no: `LOCAL-${Date.now().toString().slice(-6)}`,
-          subtotal_amount: totals.subtotal,
-          tax_amount: totals.tax,
-          rounding_amount: totals.rounding,
-          total_amount: totals.total,
-          change_amount: Math.max(changeAmount, 0),
-        }
-      }
+      const result = await submitCheckout(token, idemKey, {
+        shift_id: shiftId,
+        payment_method: method,
+        paid_amount: paidNumeric,
+        discount_amount: discountAmount,
+        notes: notes.trim(),
+        items: items.map((item) => ({
+          product_id: item.productId,
+          qty: item.quantity,
+          discount_amount: item.discountAmount,
+        })),
+      })
 
       setReceipt(result)
       clearCart()
@@ -184,7 +174,7 @@ export function PaymentModal({
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && !submitting) {
       e.preventDefault()
       onClose()
       return
@@ -213,7 +203,7 @@ export function PaymentModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-md-scrim/45 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="payment-modal-title"
@@ -222,15 +212,15 @@ export function PaymentModal({
         if (e.target === e.currentTarget && !submitting) onClose()
       }}
     >
-      <div className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+      <div className="w-full max-w-xl overflow-hidden rounded-[28px] bg-md-surface-container-lowest shadow-xl">
+        <div className="flex items-center justify-between border-b border-md-outline-variant/60 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <kbd className="rounded-md bg-md-surface-container-high px-2 py-0.5 font-mono text-xs font-semibold text-md-on-surface-variant">
               F12
             </kbd>
             <h2
               id="payment-modal-title"
-              className="text-base font-semibold text-slate-900"
+              className="text-lg font-medium text-md-on-surface"
             >
               {receipt ? 'Pembayaran Berhasil' : 'Pembayaran Transaksi'}
             </h2>
@@ -239,7 +229,7 @@ export function PaymentModal({
             type="button"
             disabled={submitting}
             onClick={onClose}
-            className="rounded px-2 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40"
+            className="rounded-full px-3 py-1.5 text-xs font-medium text-md-on-surface-variant transition-colors hover:bg-md-surface-container disabled:opacity-40"
           >
             Esc
           </button>
@@ -247,33 +237,33 @@ export function PaymentModal({
 
         {receipt ? (
           <div className="space-y-5 p-6">
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-center">
-              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+            <div className="rounded-[20px] bg-md-primary-container p-5 text-center text-md-on-primary-container">
+              <p className="font-mono text-xs font-semibold tracking-wider uppercase opacity-80">
                 {receipt.receipt_no}
               </p>
-              <p className="mt-1 text-2xl font-bold text-emerald-950 tabular-nums">
+              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">
                 Kembalian {formatIDR(receipt.change_amount)}
               </p>
-              <p className="mt-1 text-xs text-emerald-800">
+              <p className="mt-1 text-xs opacity-85">
                 Metode: {method === 'CASH' ? 'Tunai' : 'QRIS'} · Total{' '}
                 {formatIDR(receipt.total_amount)}
               </p>
             </div>
 
-            <dl className="space-y-2 rounded-lg border border-slate-200 p-4 text-sm">
+            <dl className="space-y-2 rounded-2xl bg-md-surface-container-low p-4 text-sm">
               <div className="flex justify-between">
-                <dt className="text-slate-500">Subtotal</dt>
-                <dd className="font-mono tabular-nums">
+                <dt className="text-md-on-surface-variant">Subtotal</dt>
+                <dd className="font-mono text-md-on-surface tabular-nums">
                   {formatIDR(receipt.subtotal_amount)}
                 </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500">PPN (11%)</dt>
-                <dd className="font-mono tabular-nums">
+                <dt className="text-md-on-surface-variant">PPN (11%)</dt>
+                <dd className="font-mono text-md-on-surface tabular-nums">
                   {formatIDR(receipt.tax_amount)}
                 </dd>
               </div>
-              <div className="flex justify-between border-t border-slate-200 pt-2 font-semibold text-slate-900">
+              <div className="flex justify-between border-t border-md-outline-variant/60 pt-2 font-semibold text-md-on-surface">
                 <dt>Total Tagihan</dt>
                 <dd className="font-mono tabular-nums">
                   {formatIDR(receipt.total_amount)}
@@ -284,19 +274,19 @@ export function PaymentModal({
             <button
               type="button"
               onClick={onClose}
-              className="w-full rounded-lg bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800"
+              className="h-12 w-full rounded-full bg-md-primary text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
             >
               Transaksi Baru (Enter)
             </button>
           </div>
         ) : (
-          <div className="space-y-5 p-5">
-            <div className="flex items-baseline justify-between rounded-xl bg-slate-900 px-5 py-4 text-white">
+          <div className="space-y-5 p-6">
+            <div className="flex items-baseline justify-between rounded-[20px] bg-md-primary-container px-5 py-4 text-md-on-primary-container">
               <div>
-                <p className="text-xs uppercase tracking-wider text-slate-400">
+                <p className="text-xs font-medium tracking-wider uppercase opacity-80">
                   Total Tagihan ({totals.itemCount} item)
                 </p>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs opacity-75">
                   Termasuk PPN {formatIDR(totals.tax)}
                 </p>
               </div>
@@ -305,7 +295,11 @@ export function PaymentModal({
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2" role="tablist">
+            {/* M3 Segmented Button */}
+            <div
+              className="grid grid-cols-2 overflow-hidden rounded-full border border-md-outline"
+              role="tablist"
+            >
               <button
                 type="button"
                 role="tab"
@@ -314,26 +308,30 @@ export function PaymentModal({
                   setMethod('CASH')
                   requestAnimationFrame(() => cashInputRef.current?.focus())
                 }}
-                className={`rounded-lg border px-4 py-2.5 text-sm font-semibold transition-colors ${
+                className={`flex h-11 items-center justify-center gap-2 border-r border-md-outline text-sm font-medium transition-colors ${
                   method === 'CASH'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'bg-transparent text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
-                Tunai <span className="ml-1 text-xs opacity-70">Alt+1</span>
+                {method === 'CASH' && <span aria-hidden="true">✓</span>}
+                <span>Tunai</span>
+                <span className="font-mono text-xs opacity-70">Alt+1</span>
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={method === 'QRIS'}
                 onClick={() => setMethod('QRIS')}
-                className={`rounded-lg border px-4 py-2.5 text-sm font-semibold transition-colors ${
+                className={`flex h-11 items-center justify-center gap-2 text-sm font-medium transition-colors ${
                   method === 'QRIS'
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'bg-transparent text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
-                QRIS <span className="ml-1 text-xs opacity-70">Alt+2</span>
+                {method === 'QRIS' && <span aria-hidden="true">✓</span>}
+                <span>QRIS</span>
+                <span className="font-mono text-xs opacity-70">Alt+2</span>
               </button>
             </div>
 
@@ -342,7 +340,7 @@ export function PaymentModal({
                 <div>
                   <label
                     htmlFor="cash-received"
-                    className="block text-xs font-semibold uppercase tracking-wider text-slate-600"
+                    className="mb-1.5 block text-xs font-medium tracking-wide text-md-on-surface-variant"
                   >
                     Uang Diterima (Rp)
                   </label>
@@ -355,20 +353,21 @@ export function PaymentModal({
                     onChange={(e) =>
                       setCashInput(e.target.value.replace(/\D/g, ''))
                     }
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 px-4 py-3 font-mono text-2xl font-bold text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                    className="h-14 w-full rounded-xl border border-md-outline bg-transparent px-4 font-mono text-2xl font-bold text-md-on-surface tabular-nums focus:border-2 focus:border-md-primary focus:outline-none"
                   />
                 </div>
 
+                {/* M3 Assist Chips */}
                 <div className="space-y-2">
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {quickCash.map((amt, idx) => (
                       <button
                         key={amt}
                         type="button"
                         onClick={() => setCashInput(String(amt))}
-                        className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs font-semibold text-slate-800 hover:border-slate-900 hover:bg-slate-100 tabular-nums"
+                        className="h-9 rounded-lg border border-md-outline-variant bg-md-surface-container-low px-3 font-mono text-xs font-medium text-md-on-surface transition-colors hover:bg-md-secondary-container/70 tabular-nums"
                       >
-                        {idx === 0 ? `Uang Pas` : formatIDR(amt)}
+                        {idx === 0 ? 'Uang Pas' : formatIDR(amt)}
                       </button>
                     ))}
                   </div>
@@ -378,7 +377,7 @@ export function PaymentModal({
                         key={inc}
                         type="button"
                         onClick={() => setCashInput(String(paidNumeric + inc))}
-                        className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs text-slate-600 hover:bg-slate-100 tabular-nums"
+                        className="h-8 rounded-lg border border-md-outline-variant/70 bg-transparent px-2.5 font-mono text-xs text-md-on-surface-variant transition-colors hover:bg-md-surface-container tabular-nums"
                       >
                         +{inc / 1000}rb
                       </button>
@@ -387,10 +386,10 @@ export function PaymentModal({
                 </div>
 
                 <div
-                  className={`flex items-center justify-between rounded-lg border px-4 py-3 ${
+                  className={`flex items-center justify-between rounded-2xl px-4 py-3.5 ${
                     changeAmount >= 0
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                      : 'border-red-200 bg-red-50 text-red-900'
+                      ? 'bg-md-secondary-container/70 text-md-on-secondary-container'
+                      : 'bg-md-error-container text-md-on-error-container'
                   }`}
                 >
                   <span className="text-sm font-medium">
@@ -402,16 +401,16 @@ export function PaymentModal({
                 </div>
               </div>
             ) : (
-              <div className="flex flex-col items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-5 text-center">
+              <div className="flex flex-col items-center gap-3 rounded-2xl bg-md-surface-container-low p-5 text-center">
                 <QrisVisual seed={`${idemKey}:${totals.total}`} />
                 <div>
-                  <p className="text-sm font-semibold text-slate-900">
+                  <p className="text-sm font-medium text-md-on-surface">
                     QRIS Dinamis · {formatIDR(totals.total)}
                   </p>
-                  <p className="mt-0.5 font-mono text-xs text-slate-500">
+                  <p className="mt-0.5 font-mono text-xs text-md-on-surface-variant">
                     Ref: {idemKey.slice(0, 12).toUpperCase()}
                   </p>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-xs text-md-on-surface-variant">
                     Minta pelanggan memindai QR, lalu konfirmasi setelah dana
                     diterima.
                   </p>
@@ -420,37 +419,34 @@ export function PaymentModal({
             )}
 
             <div>
+              <label htmlFor="payment-notes" className="sr-only">
+                Catatan transaksi
+              </label>
               <input
+                id="payment-notes"
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="Catatan transaksi (opsional)..."
-                className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                className="h-11 w-full rounded-xl border border-md-outline-variant bg-transparent px-3.5 text-sm text-md-on-surface placeholder:text-md-on-surface-variant/70 focus:border-2 focus:border-md-primary focus:outline-none"
               />
             </div>
-
-            {!token && (
-              <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Belum login ke API backend — konfirmasi akan membuat struk lokal
-                (mode preview).
-              </p>
-            )}
 
             {error && (
               <p
                 role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+                className="rounded-2xl bg-md-error-container px-4 py-3 text-xs font-medium text-md-on-error-container"
               >
                 {error}
               </p>
             )}
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 pt-3">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 disabled={submitting}
                 onClick={onClose}
-                className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="h-11 rounded-full px-5 text-sm font-medium text-md-primary transition-colors hover:bg-md-primary/8 disabled:opacity-40"
               >
                 Batal (Esc)
               </button>
@@ -458,7 +454,7 @@ export function PaymentModal({
                 type="button"
                 disabled={!canPay}
                 onClick={() => void handleConfirmPayment()}
-                className="rounded-lg bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                className="h-11 rounded-full bg-md-primary px-6 text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92 disabled:cursor-not-allowed disabled:bg-md-on-surface/12 disabled:text-md-on-surface/38"
               >
                 {submitting
                   ? 'Memproses...'

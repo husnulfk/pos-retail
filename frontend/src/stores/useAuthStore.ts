@@ -1,13 +1,14 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-export type UserRole = 'ADMIN' | 'MANAGER' | 'CASHIER'
+export type UserRole = 'CASHIER' | 'SUPERVISOR' | 'ADMIN'
 
 export interface AuthUser {
   id: number
   username: string
-  fullName: string
+  full_name: string
   role: UserRole
+  is_active?: boolean
 }
 
 interface AuthState {

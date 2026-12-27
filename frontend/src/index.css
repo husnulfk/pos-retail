@@ -1,1 +1,80 @@
 @import "tailwindcss";
+
+/* Material Design 3 (https://m3.material.io/) — Seed: #006A60 (Retail Teal) */
+@theme {
+  --font-sans: "Roboto", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Primary */
+  --color-md-primary: #006a60;
+  --color-md-on-primary: #ffffff;
+  --color-md-primary-container: #9ef2e4;
+  --color-md-on-primary-container: #00201c;
+
+  /* Secondary */
+  --color-md-secondary: #4a635f;
+  --color-md-on-secondary: #ffffff;
+  --color-md-secondary-container: #cce8e2;
+  --color-md-on-secondary-container: #05201c;
+
+  /* Tertiary */
+  --color-md-tertiary: #456179;
+  --color-md-on-tertiary: #ffffff;
+  --color-md-tertiary-container: #cce5ff;
+  --color-md-on-tertiary-container: #001e31;
+
+  /* Error */
+  --color-md-error: #ba1a1a;
+  --color-md-on-error: #ffffff;
+  --color-md-error-container: #ffdad6;
+  --color-md-on-error-container: #410002;
+
+  /* Surfaces (M3 tonal elevation hierarchy) */
+  --color-md-surface: #f4fbf8;
+  --color-md-surface-dim: #d5dcd9;
+  --color-md-surface-container-lowest: #ffffff;
+  --color-md-surface-container-low: #eff5f2;
+  --color-md-surface-container: #e9efec;
+  --color-md-surface-container-high: #e3eae7;
+  --color-md-surface-container-highest: #dde4e1;
+
+  /* On-Surface & Outlines */
+  --color-md-on-surface: #161d1c;
+  --color-md-on-surface-variant: #3f4947;
+  --color-md-outline: #6f7977;
+  --color-md-outline-variant: #bec9c6;
+
+  /* Inverse */
+  --color-md-inverse-surface: #2b3230;
+  --color-md-inverse-on-surface: #ecf2ef;
+  --color-md-inverse-primary: #82d5c8;
+  --color-md-scrim: #000000;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-md-surface);
+    color: var(--color-md-on-surface);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-md-primary);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

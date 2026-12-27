@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { HoldListModal } from './components/HoldListModal'
+import { LoginPage } from './components/LoginPage'
 import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
 import {
@@ -89,12 +90,39 @@ const SAMPLE_CATALOG: CatalogProduct[] = [
   },
 ]
 
+const CATALOG_SYNC_INTERVAL_MS = 15 * 60 * 1000
+
 interface FeedbackBanner {
   tone: 'ok' | 'error' | 'info'
   text: string
 }
 
 export default function App() {
+  const token = useAuthStore((s) => s.token)
+  const user = useAuthStore((s) => s.user)
+  const [initialBanner, setInitialBanner] = useState<FeedbackBanner | null>(null)
+
+  if (!token || !user) {
+    return (
+      <LoginPage
+        onLoggedIn={(loggedUser) => {
+          setInitialBanner({
+            tone: 'ok',
+            text: `Masuk sebagai ${loggedUser.full_name} (${loggedUser.role}). Menyinkronkan katalog...`,
+          })
+        }}
+      />
+    )
+  }
+
+  return <PosWorkspace initialBanner={initialBanner} />
+}
+
+function PosWorkspace({
+  initialBanner,
+}: {
+  initialBanner: FeedbackBanner | null
+}) {
   const items = useCartStore((s) => s.items)
   const discountAmount = useCartStore((s) => s.discountAmount)
   const selectedProductId = useCartStore((s) => s.selectedProductId)
@@ -107,11 +135,12 @@ export default function App() {
 
   const token = useAuthStore((s) => s.token)
   const user = useAuthStore((s) => s.user)
+  const clearSession = useAuthStore((s) => s.clearSession)
 
   const [barcodeInput, setBarcodeInput] = useState('')
   const [cachedCount, setCachedCount] = useState(0)
   const [syncing, setSyncing] = useState(false)
-  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null)
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(initialBanner)
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [holdOpen, setHoldOpen] = useState(false)
@@ -147,6 +176,34 @@ export default function App() {
     }
   }, [focusBarcodeInput])
 
+  // Auto-sync catalog on login/session restore and every 15 minutes (PRD 3.1).
+  useEffect(() => {
+    if (!token) return
+    let active = true
+
+    const runAutoSync = async () => {
+      setSyncing(true)
+      try {
+        const res = await syncCatalogFromApi(token)
+        if (active) setCachedCount(res.totalCached)
+      } catch {
+        // Keep existing IndexedDB cache usable if network is temporarily unavailable.
+      } finally {
+        if (active) setSyncing(false)
+      }
+    }
+
+    void runAutoSync()
+    const timer = window.setInterval(
+      () => void runAutoSync(),
+      CATALOG_SYNC_INTERVAL_MS,
+    )
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [token])
+
   // Keep barcode input focused whenever modals or inline qty editor close.
   useEffect(() => {
     if (!anyModalOpen && editingQtyId === null) {
@@ -167,7 +224,7 @@ export default function App() {
       })
       setFeedback({
         tone: 'ok',
-        text: `+1 ${product.name} (${formatIDR(product.price)})`,
+        text: `+1 ${product.name} · ${formatIDR(product.price)}`,
       })
     },
     [addItem],
@@ -181,7 +238,7 @@ export default function App() {
       if (!product) {
         setFeedback({
           tone: 'error',
-          text: `Barcode "${code}" tidak ditemukan di cache katalog.`,
+          text: `Barcode "${code}" tidak ditemukan di katalog lokal.`,
         })
         return
       }
@@ -198,7 +255,7 @@ export default function App() {
 
   const openQtyEditor = useCallback(() => {
     if (items.length === 0) {
-      setFeedback({ tone: 'info', text: 'Keranjang kosong.' })
+      setFeedback({ tone: 'info', text: 'Keranjang masih kosong.' })
       return
     }
     const target =
@@ -293,20 +350,14 @@ export default function App() {
   ])
 
   async function handleSyncCatalog() {
-    if (!token) {
-      setFeedback({
-        tone: 'info',
-        text: 'Belum login ke backend API. Gunakan "Muat Sample" untuk uji lokal.',
-      })
-      return
-    }
+    if (!token) return
     setSyncing(true)
     try {
       const res = await syncCatalogFromApi(token)
       setCachedCount(res.totalCached)
       setFeedback({
         tone: 'ok',
-        text: `Sinkronisasi selesai: ${res.syncedCount} update (${res.totalCached} produk di cache).`,
+        text: `Sinkronisasi selesai: ${res.syncedCount} pembaruan (${res.totalCached} produk).`,
       })
     } catch (err) {
       setFeedback({
@@ -325,7 +376,7 @@ export default function App() {
     setCachedCount(count)
     setFeedback({
       tone: 'info',
-      text: `${count} produk sample dimuat ke IndexedDB (coba scan 8991002101015 atau tekan F2).`,
+      text: `${count} produk sample dimuat ke cache lokal (coba scan 8991002101015 atau tekan F2).`,
     })
     focusBarcodeInput()
   }
@@ -339,21 +390,40 @@ export default function App() {
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-100 text-slate-900">
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3">
+    <div className="flex min-h-screen flex-col bg-md-surface-container-low text-md-on-surface">
+      {/* M3 Top App Bar */}
+      <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant/60 bg-md-surface px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 font-mono text-xs font-bold text-white">
-            PR
+          <div
+            aria-hidden="true"
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-md-primary-container text-md-on-primary-container"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="h-5 w-5"
+            >
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <path d="M7 20h10" />
+              <path d="M9 16v4" />
+              <path d="M15 16v4" />
+            </svg>
           </div>
           <div>
-            <h1 className="text-sm font-bold tracking-tight text-slate-900">
-              POS Retail · Layar Kasir
+            <h1 className="text-base leading-tight font-medium tracking-tight text-md-on-surface">
+              POS Retail · Kasir
             </h1>
-            <p className="text-xs text-slate-500">
-              {user ? `${user.fullName} (${user.role})` : 'Mode Kasir Lokal'} ·{' '}
-              <span className="font-mono">{cachedCount}</span> produk di cache
-              0ms
+            <p className="text-xs text-md-on-surface-variant">
+              <span className="font-medium text-md-on-surface">
+                {user?.full_name}
+              </span>{' '}
+              ({user?.role}) ·{' '}
+              <span className="font-mono tabular-nums">{cachedCount}</span>{' '}
+              produk di cache
             </p>
           </div>
         </div>
@@ -363,7 +433,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void handleSeedSampleCatalog()}
-              className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              className="h-10 rounded-full bg-md-tertiary-container px-4 text-xs font-medium text-md-on-tertiary-container transition-colors hover:brightness-95"
             >
               Muat Sample Katalog
             </button>
@@ -372,94 +442,137 @@ export default function App() {
             type="button"
             disabled={syncing}
             onClick={() => void handleSyncCatalog()}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container disabled:opacity-50"
           >
             {syncing ? 'Menyinkronkan...' : 'Sync Katalog'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              clearSession()
+            }}
+            className="h-10 rounded-full px-4 text-xs font-medium text-md-error transition-colors hover:bg-md-error-container/60"
+          >
+            Keluar
           </button>
         </div>
       </header>
 
       {/* Main 2-Column Cashier Workspace */}
-      <main className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-[1fr_380px]">
-        {/* Left: Barcode Input + Active Cart */}
+      <main className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 gap-4 p-4 sm:p-5 lg:grid-cols-[1fr_400px]">
+        {/* Left: Scan Bar + Active Cart */}
         <section className="flex min-h-0 flex-col gap-3">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              handleBarcodeLookup(barcodeInput)
-              setBarcodeInput('')
-              focusBarcodeInput()
-            }}
-            className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xs"
-          >
-            <div className="relative flex-1">
-              <label htmlFor="barcode-input" className="sr-only">
-                Scan barcode atau masukkan SKU
-              </label>
-              <input
-                id="barcode-input"
-                ref={barcodeInputRef}
-                type="text"
-                autoComplete="off"
-                value={barcodeInput}
-                onChange={(e) => setBarcodeInput(e.target.value)}
-                placeholder="Scan barcode (HID aktif) atau ketik SKU lalu Enter..."
-                className="w-full rounded-lg border border-slate-300 bg-slate-50 px-4 py-3 font-mono text-base text-slate-900 placeholder:font-sans placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/15"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setSearchOpen(true)}
-              className="flex shrink-0 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          {/* M3 Scan Bar Card */}
+          <div className="rounded-[24px] border border-md-outline-variant/60 bg-md-surface-container-lowest p-3.5 shadow-2xs">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                handleBarcodeLookup(barcodeInput)
+                setBarcodeInput('')
+                focusBarcodeInput()
+              }}
+              className="flex flex-col gap-2.5 sm:flex-row sm:items-center"
             >
-              <span>Cari</span>
-              <kbd className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600">
-                F2
-              </kbd>
-            </button>
-          </form>
+              <div className="relative flex-1">
+                <label htmlFor="barcode-input" className="sr-only">
+                  Scan barcode atau masukkan SKU
+                </label>
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  className="pointer-events-none absolute top-1/2 left-4 h-5 w-5 -translate-y-1/2 text-md-on-surface-variant"
+                >
+                  <path d="M3 5v14" />
+                  <path d="M8 5v14" />
+                  <path d="M12 5v14" />
+                  <path d="M17 5v14" />
+                  <path d="M21 5v14" />
+                </svg>
+                <input
+                  id="barcode-input"
+                  ref={barcodeInputRef}
+                  type="text"
+                  autoComplete="off"
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  placeholder="Scan barcode atau ketik SKU lalu Enter..."
+                  className="h-13 w-full rounded-full border border-md-outline bg-md-surface-container-low pr-4 pl-12 font-mono text-base text-md-on-surface placeholder:font-sans placeholder:text-md-on-surface-variant/70 transition-colors hover:border-md-on-surface focus:border-2 focus:border-md-primary focus:bg-md-surface-container-lowest focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                className="flex h-13 shrink-0 items-center justify-center gap-2 rounded-full bg-md-secondary-container px-5 text-sm font-medium text-md-on-secondary-container transition-colors hover:brightness-95"
+              >
+                <span>Cari Produk</span>
+                <kbd className="rounded-md bg-md-surface-container-lowest/80 px-1.5 py-0.5 font-mono text-xs font-semibold text-md-on-surface">
+                  F2
+                </kbd>
+              </button>
+            </form>
 
-          {feedback && (
+            {/* Fixed-height status strip (prevents layout shift on rapid scans) */}
             <div
               role="status"
               aria-live="polite"
-              className={`rounded-lg border px-4 py-2 text-xs font-medium ${
-                feedback.tone === 'ok'
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  : feedback.tone === 'error'
-                    ? 'border-red-200 bg-red-50 text-red-800'
-                    : 'border-slate-200 bg-white text-slate-700'
+              className={`mt-2.5 flex min-h-9 items-center rounded-xl px-3.5 py-1.5 text-xs font-medium ${
+                feedback?.tone === 'ok'
+                  ? 'bg-md-primary-container/60 text-md-on-primary-container'
+                  : feedback?.tone === 'error'
+                    ? 'bg-md-error-container text-md-on-error-container'
+                    : 'bg-md-surface-container text-md-on-surface-variant'
               }`}
             >
-              {feedback.text}
+              {feedback
+                ? feedback.text
+                : 'HID Barcode Scanner siap · Arahkan scanner ke produk atau tekan F2 untuk cari.'}
             </div>
-          )}
+          </div>
 
-          {/* Cart Table */}
-          <div className="flex flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-            <div className="grid grid-cols-[1fr_110px_110px_120px_44px] border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+          {/* M3 Cart Container */}
+          <div className="flex flex-1 flex-col overflow-hidden rounded-[24px] border border-md-outline-variant/60 bg-md-surface-container-lowest shadow-2xs">
+            <div className="hidden grid-cols-[1fr_112px_132px_124px_48px] border-b border-md-outline-variant/60 bg-md-surface-container px-4 py-3 text-xs font-medium tracking-wide text-md-on-surface-variant sm:grid">
               <span>Produk</span>
               <span className="text-right">Harga</span>
-              <span className="text-center">Qty (F4)</span>
+              <span className="text-center">Jumlah (F4)</span>
               <span className="text-right">Subtotal</span>
-              <span className="sr-only">Aksi</span>
+              <span className="sr-only">Hapus</span>
             </div>
 
             {items.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-                <p className="text-sm font-semibold text-slate-800">
-                  Keranjang masih kosong
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 py-16 text-center">
+                <div
+                  aria-hidden="true"
+                  className="flex h-14 w-14 items-center justify-center rounded-2xl bg-md-surface-container text-md-on-surface-variant"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.75"
+                    className="h-7 w-7"
+                  >
+                    <circle cx="9" cy="21" r="1" />
+                    <circle cx="20" cy="21" r="1" />
+                    <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
+                  </svg>
+                </div>
+                <p className="text-base font-medium text-md-on-surface">
+                  Keranjang belum terisi
                 </p>
-                <p className="max-w-sm text-xs text-slate-500">
-                  Arahkan scanner barcode atau tekan{' '}
-                  <kbd className="rounded bg-slate-200 px-1.5 py-0.5 font-mono text-slate-800">
+                <p className="max-w-sm text-sm text-md-on-surface-variant">
+                  Scan barcode barang atau tekan{' '}
+                  <kbd className="rounded bg-md-surface-container-high px-1.5 py-0.5 font-mono text-xs font-semibold text-md-on-surface">
                     F2
                   </kbd>{' '}
-                  untuk mencari produk dari cache lokal.
+                  untuk mencari produk dari katalog lokal.
                 </p>
               </div>
             ) : (
-              <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
+              <div className="flex-1 divide-y divide-md-outline-variant/40 overflow-y-auto">
                 {items.map((item) => {
                   const isSelected = item.productId === selectedProductId
                   const isEditing = editingQtyId === item.productId
@@ -471,27 +584,27 @@ export default function App() {
                     <div
                       key={item.productId}
                       onClick={() => selectItem(item.productId)}
-                      className={`grid grid-cols-[1fr_110px_110px_120px_44px] items-center px-4 py-3 text-sm transition-colors ${
+                      className={`grid grid-cols-[1fr_auto] items-center gap-y-2 border-l-4 px-4 py-3.5 text-sm transition-colors sm:grid-cols-[1fr_112px_132px_124px_48px] sm:gap-y-0 ${
                         isSelected
-                          ? 'bg-slate-900/[0.04] ring-1 ring-inset ring-slate-900/20'
-                          : 'hover:bg-slate-50'
+                          ? 'border-md-primary bg-md-secondary-container/45'
+                          : 'border-transparent hover:bg-md-surface-container-low'
                       }`}
                     >
                       <div className="min-w-0 pr-3">
-                        <p className="truncate font-medium text-slate-900">
+                        <p className="truncate text-sm font-medium text-md-on-surface">
                           {item.name}
                         </p>
-                        <p className="font-mono text-xs text-slate-500">
+                        <p className="mt-0.5 font-mono text-xs text-md-on-surface-variant">
                           {item.sku}
                           {item.isTaxable ? ' · PPN 11%' : ''}
                         </p>
                       </div>
 
-                      <div className="text-right font-mono text-xs text-slate-700 tabular-nums">
+                      <div className="hidden text-right font-mono text-xs text-md-on-surface-variant tabular-nums sm:block">
                         {formatIDR(item.price)}
                       </div>
 
-                      <div className="flex items-center justify-center">
+                      <div className="flex items-center justify-start sm:justify-center">
                         {isEditing ? (
                           <input
                             ref={qtyInputRef}
@@ -510,10 +623,10 @@ export default function App() {
                               }
                             }}
                             aria-label={`Ubah jumlah ${item.name}`}
-                            className="w-20 rounded-md border border-slate-900 bg-white px-2 py-1 text-center font-mono text-sm font-semibold tabular-nums focus:outline-none"
+                            className="h-9 w-20 rounded-xl border-2 border-md-primary bg-md-surface-container-lowest px-2 text-center font-mono text-sm font-semibold text-md-on-surface tabular-nums focus:outline-none"
                           />
                         ) : (
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex items-center gap-1 rounded-full bg-md-surface-container p-0.5">
                             <button
                               type="button"
                               aria-label={`Kurangi ${item.name}`}
@@ -524,9 +637,9 @@ export default function App() {
                                   item.quantity - 1,
                                 )
                               }}
-                              className="h-7 w-7 rounded border border-slate-200 bg-white font-mono text-xs font-bold text-slate-700 hover:bg-slate-100"
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-base font-medium text-md-on-surface transition-colors hover:bg-md-surface-container-highest"
                             >
-                              -
+                              −
                             </button>
                             <button
                               type="button"
@@ -540,7 +653,7 @@ export default function App() {
                                   qtyInputRef.current?.select()
                                 })
                               }}
-                              className="min-w-9 rounded px-1.5 py-1 text-center font-mono text-sm font-semibold text-slate-900 hover:bg-slate-200/70 tabular-nums"
+                              className="min-w-9 rounded-full px-2 py-1 text-center font-mono text-sm font-semibold text-md-on-surface transition-colors hover:bg-md-surface-container-highest tabular-nums"
                             >
                               {item.quantity}
                             </button>
@@ -554,7 +667,7 @@ export default function App() {
                                   item.quantity + 1,
                                 )
                               }}
-                              className="h-7 w-7 rounded border border-slate-200 bg-white font-mono text-xs font-bold text-slate-700 hover:bg-slate-100"
+                              className="flex h-8 w-8 items-center justify-center rounded-full text-base font-medium text-md-on-surface transition-colors hover:bg-md-surface-container-highest"
                             >
                               +
                             </button>
@@ -562,7 +675,7 @@ export default function App() {
                         )}
                       </div>
 
-                      <div className="text-right font-mono text-sm font-semibold text-slate-900 tabular-nums">
+                      <div className="text-right font-mono text-sm font-semibold text-md-on-surface tabular-nums">
                         {formatIDR(lineTotal)}
                       </div>
 
@@ -574,7 +687,7 @@ export default function App() {
                             e.stopPropagation()
                             removeItem(item.productId)
                           }}
-                          className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-lg text-md-on-surface-variant transition-colors hover:bg-md-error-container hover:text-md-on-error-container"
                         >
                           ×
                         </button>
@@ -587,71 +700,74 @@ export default function App() {
           </div>
         </section>
 
-        {/* Right: Order Summary & Primary Actions */}
-        <aside className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+        {/* Right: Order Summary & Primary Checkout Panel */}
+        <aside className="flex flex-col justify-between gap-5 rounded-[24px] border border-md-outline-variant/60 bg-md-surface-container-lowest p-5 shadow-2xs">
           <div className="space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h2 className="text-sm font-semibold text-slate-900">
+            <div className="flex items-center justify-between border-b border-md-outline-variant/50 pb-3">
+              <h2 className="text-base font-medium text-md-on-surface">
                 Ringkasan Belanja
               </h2>
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-700">
+              <span className="rounded-full bg-md-secondary-container px-3 py-1 font-mono text-xs font-semibold text-md-on-secondary-container tabular-nums">
                 {totals.itemCount} item
               </span>
             </div>
 
             <dl className="space-y-2.5 text-sm">
               <div className="flex justify-between">
-                <dt className="text-slate-500">Subtotal</dt>
-                <dd className="font-mono font-medium text-slate-900 tabular-nums">
+                <dt className="text-md-on-surface-variant">Subtotal</dt>
+                <dd className="font-mono font-medium text-md-on-surface tabular-nums">
                   {formatIDR(totals.subtotal)}
                 </dd>
               </div>
               <div className="flex justify-between">
-                <dt className="text-slate-500">PPN (11%)</dt>
-                <dd className="font-mono font-medium text-slate-900 tabular-nums">
+                <dt className="text-md-on-surface-variant">PPN (11%)</dt>
+                <dd className="font-mono font-medium text-md-on-surface tabular-nums">
                   {formatIDR(totals.tax)}
                 </dd>
               </div>
               {totals.discount > 0 && (
-                <div className="flex justify-between text-emerald-700">
+                <div className="flex justify-between text-md-primary">
                   <dt>Diskon</dt>
                   <dd className="font-mono font-medium tabular-nums">
-                    -{formatIDR(totals.discount)}
+                    −{formatIDR(totals.discount)}
                   </dd>
                 </div>
               )}
             </dl>
 
-            <div className="rounded-xl bg-slate-900 px-4 py-4 text-white">
-              <p className="text-xs uppercase tracking-wider text-slate-400">
+            {/* M3 Primary Container Total Display */}
+            <div className="rounded-[20px] bg-md-primary-container px-5 py-4 text-md-on-primary-container">
+              <p className="text-xs font-medium tracking-wider uppercase opacity-80">
                 Total Bayar
               </p>
-              <p className="mt-1 font-mono text-3xl font-bold tracking-tight tabular-nums">
+              <p className="mt-1 font-mono text-3xl font-bold tracking-tight tabular-nums sm:text-[32px]">
                 {formatIDR(totals.total)}
               </p>
             </div>
           </div>
 
           <div className="space-y-3">
+            {/* Primary M3 Filled Button */}
             <button
               type="button"
               disabled={items.length === 0}
               onClick={() => setPaymentOpen(true)}
-              className="flex w-full items-center justify-between rounded-xl bg-emerald-600 px-5 py-4 text-base font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+              className="flex h-14 w-full items-center justify-between rounded-full bg-md-primary px-6 text-base font-medium text-md-on-primary shadow-xs transition-colors hover:bg-md-primary/92 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-md-on-surface/12 disabled:text-md-on-surface/38 disabled:shadow-none"
             >
               <span>Bayar Sekarang</span>
-              <kbd className="rounded bg-emerald-700/80 px-2 py-0.5 font-mono text-xs font-semibold text-white">
+              <kbd className="rounded-full bg-md-on-primary/18 px-2.5 py-0.5 font-mono text-xs font-semibold">
                 F12
               </kbd>
             </button>
 
+            {/* Secondary M3 Tonal Action Strip */}
             <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-2xl bg-md-surface-container px-2 py-2.5 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-secondary-container/70"
               >
-                <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 shadow-2xs">
+                <kbd className="rounded-md bg-md-surface-container-lowest px-1.5 py-0.5 font-mono text-[11px] font-semibold text-md-on-surface-variant">
                   F2
                 </kbd>
                 <span>Cari</span>
@@ -660,9 +776,9 @@ export default function App() {
                 type="button"
                 disabled={items.length === 0}
                 onClick={openQtyEditor}
-                className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                className="flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-2xl bg-md-surface-container px-2 py-2.5 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-secondary-container/70 disabled:opacity-40"
               >
-                <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 shadow-2xs">
+                <kbd className="rounded-md bg-md-surface-container-lowest px-1.5 py-0.5 font-mono text-[11px] font-semibold text-md-on-surface-variant">
                   F4
                 </kbd>
                 <span>Ubah Qty</span>
@@ -670,14 +786,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setHoldOpen(true)}
-                className="relative flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                className="relative flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-2xl bg-md-surface-container px-2 py-2.5 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-secondary-container/70"
               >
-                <kbd className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] text-slate-600 shadow-2xs">
+                <kbd className="rounded-md bg-md-surface-container-lowest px-1.5 py-0.5 font-mono text-[11px] font-semibold text-md-on-surface-variant">
                   F8
                 </kbd>
                 <span>Hold</span>
                 {heldCarts.length > 0 && (
-                  <span className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white">
+                  <span className="absolute top-1.5 right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-md-error px-1 font-mono text-[10px] font-bold text-md-on-error">
                     {heldCarts.length}
                   </span>
                 )}
@@ -692,7 +808,7 @@ export default function App() {
                   setFeedback({ tone: 'info', text: 'Keranjang dikosongkan.' })
                   focusBarcodeInput()
                 }}
-                className="w-full rounded-lg border border-slate-200 py-2 text-xs font-medium text-slate-500 hover:bg-red-50 hover:text-red-700"
+                className="h-10 w-full rounded-full text-xs font-medium text-md-error transition-colors hover:bg-md-error-container/60"
               >
                 Batalkan / Kosongkan Keranjang
               </button>
@@ -702,31 +818,43 @@ export default function App() {
       </main>
 
       {/* Keyboard Shortcut Footer Bar */}
-      <footer className="border-t border-slate-200 bg-white px-5 py-2 text-xs text-slate-500">
+      <footer className="border-t border-md-outline-variant/60 bg-md-surface px-5 py-2 text-xs text-md-on-surface-variant">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-4">
             <span>
-              <kbd className="font-mono font-semibold text-slate-700">F2</kbd>{' '}
+              <kbd className="font-mono font-semibold text-md-on-surface">
+                F2
+              </kbd>{' '}
               Cari
             </span>
             <span>
-              <kbd className="font-mono font-semibold text-slate-700">F4</kbd>{' '}
+              <kbd className="font-mono font-semibold text-md-on-surface">
+                F4
+              </kbd>{' '}
               Qty
             </span>
             <span>
-              <kbd className="font-mono font-semibold text-slate-700">F8</kbd>{' '}
+              <kbd className="font-mono font-semibold text-md-on-surface">
+                F8
+              </kbd>{' '}
               Hold
             </span>
             <span>
-              <kbd className="font-mono font-semibold text-slate-700">F12</kbd>{' '}
+              <kbd className="font-mono font-semibold text-md-on-surface">
+                F12
+              </kbd>{' '}
               Bayar
             </span>
             <span>
-              <kbd className="font-mono font-semibold text-slate-700">↑/↓</kbd>{' '}
+              <kbd className="font-mono font-semibold text-md-on-surface">
+                ↑/↓
+              </kbd>{' '}
               Pilih Item
             </span>
           </div>
-          <span>HID Barcode Scanner: Siap</span>
+          <span className="font-medium text-md-primary">
+            HID Barcode Scanner: Aktif
+          </span>
         </div>
       </footer>
 
