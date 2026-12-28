@@ -84,13 +84,17 @@ async function requestJson<T>(
   return body.data
 }
 
-export function listPromotions(
+export async function listPromotions(
   token: string,
   activeOnly = false,
   baseUrl = '/api/v1',
 ): Promise<Promotion[]> {
   const qs = activeOnly ? '?active_only=true' : ''
-  return requestJson<Promotion[]>(`${baseUrl}/promotions${qs}`, token)
+  const rows = await requestJson<Promotion[] | null>(
+    `${baseUrl}/promotions${qs}`,
+    token,
+  )
+  return Array.isArray(rows) ? rows : []
 }
 
 export function createPromotion(

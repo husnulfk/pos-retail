@@ -248,6 +248,26 @@ function PosWorkspace({
     }
   }, [pruneStaleCartItems, token])
 
+  // Verify stored JWT on startup; clear stale/expired session on 401 so user returns to LoginPage.
+  useEffect(() => {
+    if (!token) return
+    let active = true
+    void fetch('/api/v1/auth/me', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => {
+        if (active && res.status === 401) {
+          clearSession()
+        }
+      })
+      .catch(() => {
+        // Ignore transient offline network errors; keep cached workspace usable.
+      })
+    return () => {
+      active = false
+    }
+  }, [clearSession, token])
+
   // Check active shift on session start; keep OpenShiftModal open when none exists.
   useEffect(() => {
     if (!token) return

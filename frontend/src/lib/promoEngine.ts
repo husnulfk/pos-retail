@@ -42,7 +42,9 @@ export function evaluateCartPromotions(
   couponCode = '',
   nowMs = Date.now(),
 ): CartPromoEvaluation {
-  const active = promos.filter((p) => {
+  const safeItems = Array.isArray(items) ? items : []
+  const safePromos = Array.isArray(promos) ? promos : []
+  const active = safePromos.filter((p) => {
     if (!p.is_active) return false
     const start = Date.parse(p.starts_at)
     const end = Date.parse(p.ends_at)
@@ -53,7 +55,7 @@ export function evaluateCartPromotions(
   let itemDiscount = 0
 
   // 1. Best ITEM_DISCOUNT per cart line.
-  const evalItems = items.map((it) => {
+  const evalItems = safeItems.map((it) => {
     const lineGross = it.price * it.quantity
     let bestAmt = 0
     let bestPromo: Promotion | null = null

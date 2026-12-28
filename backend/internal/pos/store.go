@@ -62,6 +62,9 @@ func (s *OracleStore) ListCategories(ctx context.Context) ([]Category, error) {
 	err := s.db.SelectContext(ctx, &rows,
 		`SELECT id, code, name, is_active FROM categories WHERE is_active = 1 ORDER BY name ASC`,
 	)
+	if rows == nil {
+		rows = []Category{}
+	}
 	return rows, err
 }
 
@@ -111,6 +114,9 @@ func (s *OracleStore) ListProducts(ctx context.Context, f ProductFilter) ([]Prod
 	var rows []Product
 	if err := s.db.SelectContext(ctx, &rows, query, args...); err != nil {
 		return nil, err
+	}
+	if rows == nil {
+		rows = []Product{}
 	}
 	return rows, nil
 }
@@ -460,6 +466,9 @@ func (s *OracleStore) ListStockMovements(ctx context.Context, productID int64, m
 
 	var rows []StockMovement
 	err := s.db.SelectContext(ctx, &rows, query, args...)
+	if rows == nil {
+		rows = []StockMovement{}
+	}
 	return rows, err
 }
 
@@ -784,6 +793,9 @@ func (s *OracleStore) ListPromotions(ctx context.Context, activeOnly bool) ([]Pr
 	var rows []Promotion
 	if err := s.db.SelectContext(ctx, &rows, query); err != nil {
 		return nil, err
+	}
+	if rows == nil {
+		rows = []Promotion{}
 	}
 	if err := s.attachBundleItems(ctx, rows); err != nil {
 		return nil, err
