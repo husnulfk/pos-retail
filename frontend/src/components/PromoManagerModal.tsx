@@ -12,6 +12,7 @@ import {
   type PromotionUpsertPayload,
 } from '../lib/promoApi'
 import { formatIDR, useAuthStore } from '../stores'
+import { PromoForm } from './PromoForm'
 
 interface PromoManagerModalProps {
   onClose: () => void
@@ -92,8 +93,6 @@ export function PromoManagerModal({
 
   const loadData = useCallback(async () => {
     if (!token) return
-    setLoading(true)
-    setError(null)
     try {
       const [promoRows, localProducts] = await Promise.all([
         listPromotions(token, false),
@@ -101,6 +100,7 @@ export function PromoManagerModal({
       ])
       setPromos(promoRows)
       setProducts(localProducts.filter((p) => p.is_active))
+      setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat data promo.')
     } finally {
@@ -109,8 +109,32 @@ export function PromoManagerModal({
   }, [token])
 
   useEffect(() => {
-    void loadData()
-  }, [loadData])
+    if (!token) return
+    let active = true
+    void Promise.all([
+      listPromotions(token, false),
+      catalogDb.products.orderBy('name').toArray(),
+    ])
+      .then(([promoRows, localProducts]) => {
+        if (!active) return
+        setPromos(promoRows)
+        setProducts(localProducts.filter((p) => p.is_active))
+        setError(null)
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : 'Gagal memuat data promo.',
+          )
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -151,12 +175,11 @@ export function PromoManagerModal({
     if (!pid) return
     setBundleItems((prev) => {
       const exists = prev.find((i) => i.product_id === pid)
-      if (exists) {
-        return prev.map((i) =>
-          i.product_id === pid ? { ...i, qty: i.qty + qty } : i,
-        )
-      }
-      return [...prev, { product_id: pid, qty }]
+      return exists
+        ? prev.map((i) =>
+            i.product_id === pid ? { ...i, qty: i.qty + qty } : i,
+          )
+        : [...prev, { product_id: pid, qty }]
     })
     setDraftBundleProdId('')
     setDraftBundleQty('1')
@@ -167,18 +190,7 @@ export function PromoManagerModal({
     if (!token || saving) return
     setSaving(true)
     setError(null)
-
     try {
-      const startIso = new Date(startsAt).toISOString()
-      const endIso = new Date(endsAt).toISOString()
-      const parsedMin = Math.max(0, Number.parseInt(minSubtotal, 10) || 0)
-      const parsedMax = maxDiscount.trim()
-        ? Math.max(0, Number.parseInt(maxDiscount, 10) || 0)
-        : null
-      const parsedTarget = targetProductId.trim()
-        ? Number.parseInt(targetProductId, 10)
-        : null
-
       const payload: PromotionUpsertPayload = {
         name: name.trim(),
         promo_type: promoType,
@@ -193,23 +205,25 @@ export function PromoManagerModal({
             : null,
         target_product_id:
           promoType === 'ITEM_DISCOUNT' || promoType === 'COUPON'
-            ? parsedTarget
+            ? targetProductId.trim()
+              ? Number.parseInt(targetProductId, 10)
+              : null
             : null,
         coupon_code:
           promoType === 'COUPON' ? couponCode.trim().toUpperCase() : null,
-        min_subtotal: parsedMin,
-        max_discount: promoType === 'BUNDLE' ? null : parsedMax,
-        starts_at: startIso,
-        ends_at: endIso,
+        min_subtotal: Math.max(0, Number.parseInt(minSubtotal, 10) || 0),
+        max_discount:
+          promoType !== 'BUNDLE' && maxDiscount.trim()
+            ? Math.max(0, Number.parseInt(maxDiscount, 10) || 0)
+            : null,
+        starts_at: new Date(startsAt).toISOString(),
+        ends_at: new Date(endsAt).toISOString(),
         is_active: isActive,
         bundle_items: promoType === 'BUNDLE' ? bundleItems : [],
       }
 
-      if (editingId !== null) {
-        await updatePromotion(token, editingId, payload)
-      } else {
-        await createPromotion(token, payload)
-      }
+      if (editingId !== null) await updatePromotion(token, editingId, payload)
+      else await createPromotion(token, payload)
       resetForm()
       await loadData()
       onChanged()
@@ -270,10 +284,8 @@ export function PromoManagerModal({
     }
   }
 
-  const productName = (id: number | null) => {
-    if (!id) return '-'
-    return products.find((p) => p.id === id)?.name ?? `#${id}`
-  }
+  const productName = (id: number | null) =>
+    id ? (products.find((p) => p.id === id)?.name ?? `#${id}`) : '-'
 
   return (
     <div
@@ -303,336 +315,49 @@ export function PromoManagerModal({
         </div>
 
         <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-6 lg:grid-cols-[380px_1fr]">
-          {/* Left: Create/Edit Form */}
-          <form
+          <PromoForm
+            editingId={editingId}
+            products={products}
+            name={name}
+            promoType={promoType}
+            discountType={discountType}
+            discountValue={discountValue}
+            bundlePrice={bundlePrice}
+            targetProductId={targetProductId}
+            couponCode={couponCode}
+            minSubtotal={minSubtotal}
+            maxDiscount={maxDiscount}
+            startsAt={startsAt}
+            endsAt={endsAt}
+            isActive={isActive}
+            bundleItems={bundleItems}
+            draftBundleProdId={draftBundleProdId}
+            draftBundleQty={draftBundleQty}
+            saving={saving}
+            error={error}
+            productName={productName}
+            onReset={resetForm}
             onSubmit={(e) => void handleSubmit(e)}
-            className="space-y-3 rounded-2xl border border-md-outline-variant/60 bg-md-surface-container-low p-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-md-on-surface">
-                {editingId !== null ? `Edit Promo #${editingId}` : 'Promo Baru'}
-              </h3>
-              {editingId !== null && (
-                <button
-                  type="button"
-                  onClick={resetForm}
-                  className="text-xs font-medium text-md-primary"
-                >
-                  Batal Edit
-                </button>
-              )}
-            </div>
+            onChangeName={setName}
+            onChangePromoType={setPromoType}
+            onChangeDiscountType={setDiscountType}
+            onChangeDiscountValue={setDiscountValue}
+            onChangeBundlePrice={setBundlePrice}
+            onChangeTargetProductId={setTargetProductId}
+            onChangeCouponCode={setCouponCode}
+            onChangeMinSubtotal={setMinSubtotal}
+            onChangeMaxDiscount={setMaxDiscount}
+            onChangeStartsAt={setStartsAt}
+            onChangeEndsAt={setEndsAt}
+            onChangeIsActive={setIsActive}
+            onChangeDraftBundleProdId={setDraftBundleProdId}
+            onChangeDraftBundleQty={setDraftBundleQty}
+            onAddBundleRow={addBundleRow}
+            onRemoveBundleRow={(pid) =>
+              setBundleItems((prev) => prev.filter((i) => i.product_id !== pid))
+            }
+          />
 
-            <div>
-              <label
-                htmlFor="promo-name"
-                className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-              >
-                Nama Promo
-              </label>
-              <input
-                id="promo-name"
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Misal: Promo Akhir Tahun"
-                className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 text-sm"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="promo-type"
-                className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-              >
-                Jenis Promo
-              </label>
-              <select
-                id="promo-type"
-                value={promoType}
-                onChange={(e) => setPromoType(e.target.value as PromoType)}
-                className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 text-sm"
-              >
-                <option value="ITEM_DISCOUNT">Diskon per Item</option>
-                <option value="ORDER_DISCOUNT">Diskon per Struk</option>
-                <option value="COUPON">Kode Kupon</option>
-                <option value="BUNDLE">Paket Bundle</option>
-              </select>
-            </div>
-
-            {promoType === 'COUPON' && (
-              <div>
-                <label
-                  htmlFor="promo-coupon"
-                  className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                >
-                  Kode Kupon
-                </label>
-                <input
-                  id="promo-coupon"
-                  type="text"
-                  required
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                  placeholder="HEMAT10"
-                  className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 font-mono text-sm uppercase"
-                />
-              </div>
-            )}
-
-            {(promoType === 'ITEM_DISCOUNT' || promoType === 'COUPON') && (
-              <div>
-                <label
-                  htmlFor="promo-target-prod"
-                  className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                >
-                  Produk Target{' '}
-                  {promoType === 'COUPON' ? '(kosong = per struk)' : ''}
-                </label>
-                <select
-                  id="promo-target-prod"
-                  required={promoType === 'ITEM_DISCOUNT'}
-                  value={targetProductId}
-                  onChange={(e) => setTargetProductId(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 text-sm"
-                >
-                  <option value="">
-                    {promoType === 'COUPON'
-                      ? '-- Semua item (per struk) --'
-                      : '-- Pilih produk --'}
-                  </option>
-                  {products.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({formatIDR(p.price)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {promoType !== 'BUNDLE' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label
-                    htmlFor="promo-disc-type"
-                    className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                  >
-                    Tipe Potongan
-                  </label>
-                  <select
-                    id="promo-disc-type"
-                    value={discountType}
-                    onChange={(e) =>
-                      setDiscountType(e.target.value as DiscountType)
-                    }
-                    className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 text-sm"
-                  >
-                    <option value="PERCENT">Persen (%)</option>
-                    <option value="NOMINAL">Nominal (Rp)</option>
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="promo-disc-val"
-                    className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                  >
-                    Nilai Potongan
-                  </label>
-                  <input
-                    id="promo-disc-val"
-                    type="number"
-                    min={1}
-                    max={discountType === 'PERCENT' ? 100 : undefined}
-                    required
-                    value={discountValue}
-                    onChange={(e) => setDiscountValue(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 font-mono text-sm"
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <div>
-                  <label
-                    htmlFor="promo-bundle-price"
-                    className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                  >
-                    Harga Paket Bundle (Rp)
-                  </label>
-                  <input
-                    id="promo-bundle-price"
-                    type="number"
-                    min={0}
-                    required
-                    value={bundlePrice}
-                    onChange={(e) => setBundlePrice(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 font-mono text-sm"
-                  />
-                </div>
-                <div className="flex gap-1.5">
-                  <select
-                    aria-label="Pilih produk bundle"
-                    value={draftBundleProdId}
-                    onChange={(e) => setDraftBundleProdId(e.target.value)}
-                    className="h-9 min-w-0 flex-1 rounded-xl border border-md-outline bg-md-surface-container-lowest px-2 text-xs"
-                  >
-                    <option value="">+ Produk...</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    aria-label="Qty bundle"
-                    type="number"
-                    min={1}
-                    value={draftBundleQty}
-                    onChange={(e) => setDraftBundleQty(e.target.value)}
-                    className="h-9 w-14 rounded-xl border border-md-outline bg-md-surface-container-lowest px-2 text-center font-mono text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={addBundleRow}
-                    className="h-9 rounded-xl bg-md-secondary-container px-3 text-xs font-medium text-md-on-secondary-container"
-                  >
-                    Tambah
-                  </button>
-                </div>
-                {bundleItems.length > 0 && (
-                  <ul className="space-y-1 text-xs">
-                    {bundleItems.map((bi) => (
-                      <li
-                        key={bi.product_id}
-                        className="flex items-center justify-between rounded-lg bg-md-surface-container-lowest px-2.5 py-1.5"
-                      >
-                        <span className="truncate">
-                          {bi.qty}× {productName(bi.product_id)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBundleItems((prev) =>
-                              prev.filter((i) => i.product_id !== bi.product_id),
-                            )
-                          }
-                          className="ml-2 text-md-error"
-                        >
-                          ×
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-
-            {(promoType === 'ORDER_DISCOUNT' || promoType === 'COUPON') && (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label
-                    htmlFor="promo-min-sub"
-                    className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                  >
-                    Min. Belanja (Rp)
-                  </label>
-                  <input
-                    id="promo-min-sub"
-                    type="number"
-                    min={0}
-                    value={minSubtotal}
-                    onChange={(e) => setMinSubtotal(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 font-mono text-sm"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="promo-max-disc"
-                    className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                  >
-                    Maks. Diskon (opsional)
-                  </label>
-                  <input
-                    id="promo-max-disc"
-                    type="number"
-                    min={0}
-                    value={maxDiscount}
-                    onChange={(e) => setMaxDiscount(e.target.value)}
-                    placeholder="-"
-                    className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-3 font-mono text-sm"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor="promo-start"
-                  className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                >
-                  Mulai Aktif
-                </label>
-                <input
-                  id="promo-start"
-                  type="datetime-local"
-                  required
-                  value={startsAt}
-                  onChange={(e) => setStartsAt(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-2 text-xs"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="promo-end"
-                  className="mb-1 block text-xs font-medium text-md-on-surface-variant"
-                >
-                  Berakhir
-                </label>
-                <input
-                  id="promo-end"
-                  type="datetime-local"
-                  required
-                  value={endsAt}
-                  onChange={(e) => setEndsAt(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-md-outline bg-md-surface-container-lowest px-2 text-xs"
-                />
-              </div>
-            </div>
-
-            <label className="flex items-center gap-2 text-xs font-medium text-md-on-surface">
-              <input
-                type="checkbox"
-                checked={isActive}
-                onChange={(e) => setIsActive(e.target.checked)}
-              />
-              Aktif
-            </label>
-
-            {error && (
-              <p
-                role="alert"
-                className="rounded-xl bg-md-error-container px-3 py-2 text-xs font-medium text-md-on-error-container"
-              >
-                {error}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={saving}
-              className="h-11 w-full rounded-full bg-md-primary text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92 disabled:opacity-50"
-            >
-              {saving
-                ? 'Menyimpan...'
-                : editingId !== null
-                  ? 'Simpan Perubahan'
-                  : 'Buat Promo'}
-            </button>
-          </form>
-
-          {/* Right: Existing Promotions List */}
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-md-on-surface">
               Daftar Promo ({promos.length})
@@ -641,7 +366,8 @@ export function PromoManagerModal({
               <p className="text-sm text-md-on-surface-variant">Memuat...</p>
             ) : promos.length === 0 ? (
               <p className="rounded-2xl bg-md-surface-container-low p-6 text-center text-sm text-md-on-surface-variant">
-                Belum ada promo. Buat diskon, kupon, atau paket bundle di samping.
+                Belum ada promo. Buat diskon, kupon, atau paket bundle di
+                samping.
               </p>
             ) : (
               <div className="space-y-2">

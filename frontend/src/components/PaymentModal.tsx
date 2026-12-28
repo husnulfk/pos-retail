@@ -7,17 +7,15 @@ import {
 } from '../lib/checkoutApi'
 import type { Promotion } from '../lib/promoApi'
 import { evaluateCartPromotions } from '../lib/promoEngine'
-import type {
-  PrintableReceipt,
-  ReceiptPaperWidth,
-  ReceiptPreferences,
-} from '../lib/receipt'
+import type { PrintableReceipt, ReceiptPreferences } from '../lib/receipt'
 import {
   calcCartTotals,
   formatIDR,
   useAuthStore,
   useCartStore,
 } from '../stores'
+import { PaymentSuccessView } from './PaymentSuccessView'
+import { QrisVisual } from './QrisVisual'
 
 interface PaymentModalProps {
   shiftId: number
@@ -45,63 +43,6 @@ function buildQuickCashSuggestions(total: number): number[] {
   return Array.from(candidates)
     .sort((a, b) => a - b)
     .slice(0, 5)
-}
-
-/** Deterministic local QR grid visual for QRIS checkout reference. */
-function QrisVisual({ seed }: { seed: string }) {
-  const size = 21
-  const cells = useMemo(() => {
-    let hash = 2166136261
-    for (let i = 0; i < seed.length; i++) {
-      hash ^= seed.charCodeAt(i)
-      hash = Math.imul(hash, 16777619)
-    }
-    const grid: boolean[] = []
-    for (let r = 0; r < size; r++) {
-      for (let c = 0; c < size; c++) {
-        const inFinder =
-          (r < 7 && c < 7) ||
-          (r < 7 && c >= size - 7) ||
-          (r >= size - 7 && c < 7)
-        if (inFinder) {
-          const lr = r >= size - 7 ? r - (size - 7) : r
-          const lc = c >= size - 7 ? c - (size - 7) : c
-          const border = lr === 0 || lr === 6 || lc === 0 || lc === 6
-          const core = lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4
-          grid.push(border || core)
-        } else {
-          hash = Math.imul(hash ^ (r * 31 + c * 17), 16777619)
-          grid.push((hash & 1) === 1)
-        }
-      }
-    }
-    return grid
-  }, [seed])
-
-  return (
-    <svg
-      viewBox={`0 0 ${size} ${size}`}
-      className="h-44 w-44 rounded-2xl border border-md-outline-variant bg-md-surface-container-lowest p-2.5"
-      role="img"
-      aria-label={`Kode QRIS referensi ${seed}`}
-    >
-      {cells.map((filled, idx) => {
-        if (!filled) return null
-        const x = idx % size
-        const y = Math.floor(idx / size)
-        return (
-          <rect
-            key={idx}
-            x={x}
-            y={y}
-            width={1}
-            height={1}
-            fill="#161d1c"
-          />
-        )
-      })}
-    </svg>
-  )
 }
 
 export function PaymentModal({
@@ -320,103 +261,15 @@ export function PaymentModal({
         </div>
 
         {receipt ? (
-          <div className="space-y-5 p-6">
-            <div className="rounded-[20px] bg-md-primary-container p-5 text-center text-md-on-primary-container">
-              <p className="font-mono text-xs font-semibold tracking-wider uppercase opacity-80">
-                {receipt.receipt_no}
-              </p>
-              <p className="mt-1 font-mono text-2xl font-bold tabular-nums">
-                Kembalian {formatIDR(receipt.change_amount)}
-              </p>
-              <p className="mt-1 text-xs opacity-85">
-                Metode: {method === 'CASH' ? 'Tunai' : 'QRIS'} · Total{' '}
-                {formatIDR(receipt.total_amount)}
-              </p>
-            </div>
-
-            <dl className="space-y-2 rounded-2xl bg-md-surface-container-low p-4 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-md-on-surface-variant">Subtotal</dt>
-                <dd className="font-mono text-md-on-surface tabular-nums">
-                  {formatIDR(receipt.subtotal_amount)}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-md-on-surface-variant">PPN (11%)</dt>
-                <dd className="font-mono text-md-on-surface tabular-nums">
-                  {formatIDR(receipt.tax_amount)}
-                </dd>
-              </div>
-              <div className="flex justify-between border-t border-md-outline-variant/60 pt-2 font-semibold text-md-on-surface">
-                <dt>Total Tagihan</dt>
-                <dd className="font-mono tabular-nums">
-                  {formatIDR(receipt.total_amount)}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-md-outline-variant/60 px-4 py-3 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="text-md-on-surface-variant">Lebar Kertas</span>
-                <div className="inline-flex rounded-full bg-md-surface-container p-0.5">
-                  {(['58mm', '80mm'] as ReceiptPaperWidth[]).map((w) => (
-                    <button
-                      key={w}
-                      type="button"
-                      aria-pressed={receiptPrefs.paperWidth === w}
-                      onClick={() =>
-                        onChangeReceiptPrefs({
-                          ...receiptPrefs,
-                          paperWidth: w,
-                        })
-                      }
-                      className={`rounded-full px-3 py-1 font-mono text-[11px] font-semibold transition-colors ${
-                        receiptPrefs.paperWidth === w
-                          ? 'bg-md-primary text-md-on-primary'
-                          : 'text-md-on-surface-variant hover:text-md-on-surface'
-                      }`}
-                    >
-                      {w}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-md-on-surface">
-                <input
-                  type="checkbox"
-                  checked={receiptPrefs.autoPrint}
-                  onChange={(e) =>
-                    onChangeReceiptPrefs({
-                      ...receiptPrefs,
-                      autoPrint: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 accent-md-primary"
-                />
-                <span>Auto-print setelah bayar</span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                disabled={!printableReceipt}
-                onClick={() => {
-                  if (printableReceipt) onPrintReceipt(printableReceipt)
-                }}
-                className="h-12 w-full rounded-full bg-md-primary text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92 disabled:opacity-40"
-              >
-                Cetak Struk (Enter / P)
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-12 w-full rounded-full border border-md-outline-variant bg-md-surface-container-lowest text-sm font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
-              >
-                Transaksi Baru (Esc)
-              </button>
-            </div>
-          </div>
+          <PaymentSuccessView
+            receipt={receipt}
+            printableReceipt={printableReceipt}
+            method={method}
+            receiptPrefs={receiptPrefs}
+            onChangeReceiptPrefs={onChangeReceiptPrefs}
+            onPrintReceipt={onPrintReceipt}
+            onClose={onClose}
+          />
         ) : (
           <div className="space-y-5 p-6">
             <div className="flex items-baseline justify-between rounded-[20px] bg-md-primary-container px-5 py-4 text-md-on-primary-container">
