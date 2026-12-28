@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import {
+  buildReceiptFromTransaction,
+  type PrintableReceipt,
+} from '../lib/receipt'
 import type { CashierShift } from '../lib/shiftApi'
 import {
   getTransactionDetail,
@@ -17,6 +21,7 @@ import { SupervisorOverrideModal } from './SupervisorOverrideModal'
 interface TransactionHistoryModalProps {
   activeShift: CashierShift | null
   onClose: () => void
+  onReprint: (receipt: PrintableReceipt) => void
   onMutated?: (message: string) => void
 }
 
@@ -46,6 +51,7 @@ function formatDateTime(iso: string): string {
 export function TransactionHistoryModal({
   activeShift,
   onClose,
+  onReprint,
   onMutated,
 }: TransactionHistoryModalProps) {
   const token = useAuthStore((s) => s.token)
@@ -464,34 +470,47 @@ export function TransactionHistoryModal({
                     </p>
                   </div>
 
-                  {detail.status === 'COMPLETED' && (
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={!canReturn || submitting}
-                        onClick={() => {
-                          setActionMode(
-                            actionMode === 'RETURN' ? 'NONE' : 'RETURN',
-                          )
-                          setActionError(null)
-                        }}
-                        className="h-9 rounded-full border border-md-outline-variant px-4 text-xs font-medium text-md-on-surface hover:bg-md-surface-container disabled:opacity-40"
-                      >
-                        Retur Item
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canVoid || submitting}
-                        onClick={() => {
-                          setActionMode(actionMode === 'VOID' ? 'NONE' : 'VOID')
-                          setActionError(null)
-                        }}
-                        className="h-9 rounded-full bg-md-error px-4 text-xs font-medium text-md-on-error hover:bg-md-error/92 disabled:opacity-40"
-                      >
-                        Void Transaksi
-                      </button>
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onReprint(buildReceiptFromTransaction(detail, true))
+                      }
+                      className="h-9 rounded-full border border-md-outline-variant px-4 text-xs font-medium text-md-on-surface hover:bg-md-surface-container"
+                    >
+                      Reprint Struk
+                    </button>
+                    {detail.status === 'COMPLETED' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={!canReturn || submitting}
+                          onClick={() => {
+                            setActionMode(
+                              actionMode === 'RETURN' ? 'NONE' : 'RETURN',
+                            )
+                            setActionError(null)
+                          }}
+                          className="h-9 rounded-full border border-md-outline-variant px-4 text-xs font-medium text-md-on-surface hover:bg-md-surface-container disabled:opacity-40"
+                        >
+                          Retur Item
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canVoid || submitting}
+                          onClick={() => {
+                            setActionMode(
+                              actionMode === 'VOID' ? 'NONE' : 'VOID',
+                            )
+                            setActionError(null)
+                          }}
+                          className="h-9 rounded-full bg-md-error px-4 text-xs font-medium text-md-on-error hover:bg-md-error/92 disabled:opacity-40"
+                        >
+                          Void Transaksi
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {/* Void / Return Form */}

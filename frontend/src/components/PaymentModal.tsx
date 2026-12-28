@@ -7,6 +7,11 @@ import {
 } from '../lib/checkoutApi'
 import type { Promotion } from '../lib/promoApi'
 import { evaluateCartPromotions } from '../lib/promoEngine'
+import type {
+  PrintableReceipt,
+  ReceiptPaperWidth,
+  ReceiptPreferences,
+} from '../lib/receipt'
 import {
   calcCartTotals,
   formatIDR,
@@ -17,8 +22,15 @@ import {
 interface PaymentModalProps {
   shiftId: number
   activePromos: Promotion[]
+  receiptPrefs: ReceiptPreferences
+  onChangeReceiptPrefs: (next: ReceiptPreferences) => void
+  onPrintReceipt: (receipt: PrintableReceipt) => void
   onClose: () => void
-  onCompleted: (receipt: CheckoutReceipt, method: PaymentMethod) => void
+  onCompleted: (
+    receipt: CheckoutReceipt,
+    method: PaymentMethod,
+    printable: PrintableReceipt,
+  ) => void
 }
 
 const CASH_INCREMENTS = [5000, 10000, 20000, 50000, 100000]
@@ -95,6 +107,9 @@ function QrisVisual({ seed }: { seed: string }) {
 export function PaymentModal({
   shiftId,
   activePromos,
+  receiptPrefs,
+  onChangeReceiptPrefs,
+  onPrintReceipt,
   onClose,
   onCompleted,
 }: PaymentModalProps) {
@@ -103,6 +118,7 @@ export function PaymentModal({
   const couponCode = useCartStore((s) => s.couponCode)
   const clearCart = useCartStore((s) => s.clearCart)
   const token = useAuthStore((s) => s.token)
+  const user = useAuthStore((s) => s.user)
 
   const promoEval = useMemo(
     () => evaluateCartPromotions(items, activePromos, couponCode),
@@ -125,6 +141,8 @@ export function PaymentModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<CheckoutReceipt | null>(null)
+  const [printableReceipt, setPrintableReceipt] =
+    useState<PrintableReceipt | null>(null)
   const [idemKey] = useState(() =>
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
@@ -177,9 +195,41 @@ export function PaymentModal({
         })),
       })
 
+      const printable: PrintableReceipt = {
+        receiptNo: result.receipt_no,
+        createdAt: new Date().toISOString(),
+        cashierName: user?.full_name ?? user?.username ?? 'Kasir',
+        shiftId,
+        status: 'COMPLETED',
+        isReprint: false,
+        items: promoEval.items.map((item) => ({
+          name: item.name,
+          qty: item.quantity,
+          unitPrice: item.price,
+          discountAmount: item.discountAmount,
+          subtotal: Math.max(
+            item.price * item.quantity - item.discountAmount,
+            0,
+          ),
+        })),
+        subtotalAmount: result.subtotal_amount,
+        discountAmount: totals.discount,
+        couponCode: promoEval.appliedCoupon || undefined,
+        dppAmount: Math.max(result.subtotal_amount - totals.discount, 0),
+        taxAmount: result.tax_amount,
+        totalAmount: result.total_amount,
+        paymentMethod: method,
+        paidAmount: paidNumeric,
+        changeAmount: result.change_amount,
+      }
+
       setReceipt(result)
+      setPrintableReceipt(printable)
       clearCart()
-      onCompleted(result, method)
+      onCompleted(result, method, printable)
+      if (receiptPrefs.autoPrint) {
+        onPrintReceipt(printable)
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memproses transaksi.')
     } finally {
@@ -203,9 +253,13 @@ export function PaymentModal({
         onClose()
         return
       }
-      if (receipt && e.key === 'Enter') {
+      if (
+        receipt &&
+        printableReceipt &&
+        (e.key === 'Enter' || e.key === 'p' || e.key === 'P')
+      ) {
         e.preventDefault()
-        onClose()
+        onPrintReceipt(printableReceipt)
         return
       }
       if (!receipt && e.altKey && (e.key === '1' || e.code === 'Digit1')) {
@@ -230,7 +284,7 @@ export function PaymentModal({
 
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
-  }, [canPay, onClose, receipt, submitting])
+  }, [canPay, onClose, onPrintReceipt, printableReceipt, receipt, submitting])
 
   return (
     <div
@@ -301,13 +355,67 @@ export function PaymentModal({
               </div>
             </dl>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-12 w-full rounded-full bg-md-primary text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
-            >
-              Transaksi Baru (Enter)
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-md-outline-variant/60 px-4 py-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-md-on-surface-variant">Lebar Kertas</span>
+                <div className="inline-flex rounded-full bg-md-surface-container p-0.5">
+                  {(['58mm', '80mm'] as ReceiptPaperWidth[]).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      aria-pressed={receiptPrefs.paperWidth === w}
+                      onClick={() =>
+                        onChangeReceiptPrefs({
+                          ...receiptPrefs,
+                          paperWidth: w,
+                        })
+                      }
+                      className={`rounded-full px-3 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                        receiptPrefs.paperWidth === w
+                          ? 'bg-md-primary text-md-on-primary'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
+                      }`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-md-on-surface">
+                <input
+                  type="checkbox"
+                  checked={receiptPrefs.autoPrint}
+                  onChange={(e) =>
+                    onChangeReceiptPrefs({
+                      ...receiptPrefs,
+                      autoPrint: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-md-primary"
+                />
+                <span>Auto-print setelah bayar</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={!printableReceipt}
+                onClick={() => {
+                  if (printableReceipt) onPrintReceipt(printableReceipt)
+                }}
+                className="h-12 w-full rounded-full bg-md-primary text-sm font-medium text-md-on-primary transition-colors hover:bg-md-primary/92 disabled:opacity-40"
+              >
+                Cetak Struk (Enter / P)
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="h-12 w-full rounded-full border border-md-outline-variant bg-md-surface-container-lowest text-sm font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+              >
+                Transaksi Baru (Esc)
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-5 p-6">

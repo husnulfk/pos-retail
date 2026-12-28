@@ -8,6 +8,7 @@ import { OpenShiftModal } from './components/OpenShiftModal'
 import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
 import { PromoManagerModal } from './components/PromoManagerModal'
+import { ReceiptPrintView } from './components/ReceiptPrintView'
 import { ReportsModal } from './components/ReportsModal'
 import { TransactionHistoryModal } from './components/TransactionHistoryModal'
 import {
@@ -23,6 +24,12 @@ import {
 } from './hooks/useBarcodeScanner'
 import { listPromotions, type Promotion } from './lib/promoApi'
 import { evaluateCartPromotions } from './lib/promoEngine'
+import {
+  loadReceiptPreferences,
+  saveReceiptPreferences,
+  type PrintableReceipt,
+  type ReceiptPreferences,
+} from './lib/receipt'
 import { getCurrentShift, type CashierShift } from './lib/shiftApi'
 import {
   calcCartTotals,
@@ -100,6 +107,25 @@ function PosWorkspace({
   const [promoOpen, setPromoOpen] = useState(false)
   const [reportsOpen, setReportsOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [receiptPrefs, setReceiptPrefs] = useState<ReceiptPreferences>(() =>
+    loadReceiptPreferences(),
+  )
+  const [lastReceipt, setLastReceipt] = useState<PrintableReceipt | null>(null)
+  const [printJob, setPrintJob] = useState<PrintableReceipt | null>(null)
+
+  const updateReceiptPrefs = useCallback((next: ReceiptPreferences) => {
+    setReceiptPrefs(next)
+    saveReceiptPreferences(next)
+  }, [])
+
+  const triggerPrint = useCallback((receipt: PrintableReceipt) => {
+    setPrintJob(receipt)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.print()
+      })
+    })
+  }, [])
   const [activePromos, setActivePromos] = useState<Promotion[]>([])
   const [couponDraft, setCouponDraft] = useState(couponCode)
   const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
@@ -426,7 +452,8 @@ function PosWorkspace({
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-md-surface-container-low text-md-on-surface">
+    <>
+      <div className="print-hidden flex min-h-screen flex-col bg-md-surface-container-low text-md-on-surface">
       {/* M3 Top App Bar */}
       <header className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant/60 bg-md-surface px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3">
@@ -492,6 +519,15 @@ function PosWorkspace({
               className="h-10 rounded-full bg-md-primary px-4 text-xs font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
             >
               Buka Shift
+            </button>
+          )}
+          {lastReceipt && (
+            <button
+              type="button"
+              onClick={() => triggerPrint({ ...lastReceipt, isReprint: true })}
+              className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+            >
+              Cetak Struk Terakhir
             </button>
           )}
           <button
@@ -1013,8 +1049,12 @@ function PosWorkspace({
         <PaymentModal
           shiftId={activeShift.id}
           activePromos={activePromos}
+          receiptPrefs={receiptPrefs}
+          onChangeReceiptPrefs={updateReceiptPrefs}
+          onPrintReceipt={triggerPrint}
           onClose={() => setPaymentOpen(false)}
-          onCompleted={(receipt, method) => {
+          onCompleted={(receipt, method, printable) => {
+            setLastReceipt(printable)
             setFeedback({
               tone: 'ok',
               text: `${receipt.receipt_no} (${method}) lunas · ${formatIDR(receipt.total_amount)}`,
@@ -1038,6 +1078,7 @@ function PosWorkspace({
         <TransactionHistoryModal
           activeShift={activeShift}
           onClose={() => setHistoryOpen(false)}
+          onReprint={triggerPrint}
           onMutated={(text) => setFeedback({ tone: 'info', text })}
         />
       )}
@@ -1095,6 +1136,11 @@ function PosWorkspace({
           }}
         />
       )}
-    </div>
+      </div>
+      <ReceiptPrintView
+        receipt={printJob}
+        paperWidth={receiptPrefs.paperWidth}
+      />
+    </>
   )
 }
