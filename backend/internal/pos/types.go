@@ -24,6 +24,9 @@ const (
 
 	DiscountNominal = "NOMINAL"
 	DiscountPercent = "PERCENT"
+
+	CashMovementIn  = "CASH_IN"
+	CashMovementOut = "CASH_OUT"
 )
 
 type Category struct {
@@ -162,11 +165,37 @@ type CloseShiftResult struct {
 	OpeningCash      int64     `json:"opening_cash"`
 	CashSales        int64     `json:"cash_sales"`
 	QrisSales        int64     `json:"qris_sales"`
+	TotalCashIn      int64     `json:"total_cash_in"`
+	TotalCashOut     int64     `json:"total_cash_out"`
 	TransactionCount int64     `json:"transaction_count"`
 	ExpectedCash     int64     `json:"expected_cash"`
 	ClosingCash      int64     `json:"closing_cash"`
 	CashVariance     int64     `json:"cash_variance"`
 	Status           string    `json:"status"`
+}
+
+type ShiftCashMovement struct {
+	ID           int64     `db:"ID" json:"id"`
+	ShiftID      int64     `db:"SHIFT_ID" json:"shift_id"`
+	UserID       int64     `db:"CREATED_BY" json:"user_id"`
+	MovementType string    `db:"MOVEMENT_TYPE" json:"movement_type"`
+	Amount       int64     `db:"AMOUNT" json:"amount"`
+	Reason       string    `db:"REASON" json:"reason"`
+	CreatedAt    time.Time `db:"CREATED_AT" json:"created_at"`
+}
+
+type ShiftCashMovementRequest struct {
+	MovementType string `json:"movement_type" binding:"required,oneof=CASH_IN CASH_OUT"`
+	Amount       int64  `json:"amount" binding:"required,gt=0"`
+	Reason       string `json:"reason" binding:"required"`
+}
+
+type ShiftCashMovementsSummary struct {
+	ShiftID      int64               `json:"shift_id"`
+	TotalCashIn  int64               `json:"total_cash_in"`
+	TotalCashOut int64               `json:"total_cash_out"`
+	NetCash      int64               `json:"net_cash"`
+	Movements    []ShiftCashMovement `json:"movements"`
 }
 
 type BundleItem struct {

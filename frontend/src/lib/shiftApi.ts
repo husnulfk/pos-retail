@@ -7,6 +7,26 @@ export interface CashierShift {
   notes: string | null
 }
 
+export type CashMovementType = 'CASH_IN' | 'CASH_OUT'
+
+export interface ShiftCashMovement {
+  id: number
+  shift_id: number
+  user_id: number
+  movement_type: CashMovementType
+  amount: number
+  reason: string
+  created_at: string
+}
+
+export interface ShiftCashMovementsSummary {
+  shift_id: number
+  total_cash_in: number
+  total_cash_out: number
+  net_cash: number
+  movements: ShiftCashMovement[]
+}
+
 export interface CloseShiftResult {
   id: number
   cashier_id: number
@@ -15,6 +35,8 @@ export interface CloseShiftResult {
   opening_cash: number
   cash_sales: number
   qris_sales: number
+  total_cash_in: number
+  total_cash_out: number
   transaction_count: number
   expected_cash: number
   closing_cash: number
@@ -98,5 +120,51 @@ export async function closeShift(
     throw new Error(await parseError(res, `Gagal tutup shift (HTTP ${res.status})`))
   }
   const body = (await res.json()) as { data: CloseShiftResult }
+  return body.data
+}
+
+export async function getCurrentShiftCashMovements(
+  token: string,
+  baseUrl = '/api/v1',
+): Promise<ShiftCashMovementsSummary> {
+  const res = await fetch(`${baseUrl}/shifts/current/cash-movements`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!res.ok) {
+    throw new Error(
+      await parseError(res, `Gagal memuat kas laci (HTTP ${res.status})`),
+    )
+  }
+  const body = (await res.json()) as { data: ShiftCashMovementsSummary }
+  return body.data
+}
+
+export async function recordShiftCashMovement(
+  token: string,
+  payload: {
+    movement_type: CashMovementType
+    amount: number
+    reason: string
+  },
+  baseUrl = '/api/v1',
+): Promise<ShiftCashMovement> {
+  const res = await fetch(`${baseUrl}/shifts/current/cash-movements`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      movement_type: payload.movement_type,
+      amount: payload.amount,
+      reason: payload.reason.trim(),
+    }),
+  })
+  if (!res.ok) {
+    throw new Error(
+      await parseError(res, `Gagal mencatat kas laci (HTTP ${res.status})`),
+    )
+  }
+  const body = (await res.json()) as { data: ShiftCashMovement }
   return body.data
 }

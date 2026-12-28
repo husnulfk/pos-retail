@@ -25,6 +25,7 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	protected := v1.Group("", auth.RequireAuth(tokens))
 	adminOnly := auth.RequireRoles(auth.RoleAdmin)
 	spvOrAdmin := auth.RequireRoles(auth.RoleSupervisor, auth.RoleAdmin)
+	cashierUp := auth.RequireRoles(auth.RoleCashier, auth.RoleSupervisor, auth.RoleAdmin)
 
 	// Katalog, Kategori & Barcode
 	protected.GET("/categories", h.ListCategories)
@@ -40,6 +41,8 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	protected.GET("/shifts/current", h.GetCurrentShift)
 	protected.POST("/shifts/open", h.OpenShift)
 	protected.POST("/shifts/close", h.CloseShift)
+	protected.GET("/shifts/current/cash-movements", cashierUp, h.ListCurrentShiftCashMovements)
+	protected.POST("/shifts/current/cash-movements", cashierUp, h.RecordCurrentShiftCashMovement)
 
 	// Checkout ACID + Idempotency
 	protected.POST("/transactions/checkout", h.Checkout)
@@ -232,6 +235,36 @@ func (h *Handler) CloseShift(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": res})
+}
+
+func (h *Handler) ListCurrentShiftCashMovements(c *gin.Context) {
+	claims := auth.CurrentClaims(c)
+	summary, err := h.store.ListShiftCashMovements(c.Request.Context(), claims.UserID)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": summary})
+}
+
+func (h *Handler) RecordCurrentShiftCashMovement(c *gin.Context) {
+	var req ShiftCashMovementRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	req.Reason = strings.TrimSpace(req.Reason)
+	if req.Reason == "" {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", "alasan kas masuk/keluar wajib diisi"))
+		return
+	}
+	claims := auth.CurrentClaims(c)
+	mov, err := h.store.RecordShiftCashMovement(c.Request.Context(), claims.UserID, req)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"data": mov})
 }
 
 func (h *Handler) Checkout(c *gin.Context) {

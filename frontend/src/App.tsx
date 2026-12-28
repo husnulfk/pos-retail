@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { CashMovementModal } from './components/CashMovementModal'
 import { CloseShiftModal } from './components/CloseShiftModal'
 import { HoldListModal } from './components/HoldListModal'
 import { LoginPage } from './components/LoginPage'
@@ -101,6 +102,7 @@ function PosWorkspace({
   const [couponDraft, setCouponDraft] = useState(couponCode)
   const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
   const [shiftModalOpen, setShiftModalOpen] = useState(justLoggedIn)
+  const [cashMovementOpen, setCashMovementOpen] = useState(false)
   const [closingShift, setClosingShift] = useState<CashierShift | null>(null)
   const [pendingPaymentAfterShift, setPendingPaymentAfterShift] =
     useState(false)
@@ -118,6 +120,7 @@ function PosWorkspace({
     promoOpen ||
     reportsOpen ||
     shiftModalOpen ||
+    cashMovementOpen ||
     closingShift !== null
   const promoEval = useMemo(
     () => evaluateCartPromotions(items, activePromos, couponCode),
@@ -464,6 +467,13 @@ function PosWorkspace({
               <span className="inline-flex h-10 items-center rounded-full bg-md-secondary-container px-3.5 font-mono text-xs font-semibold text-md-on-secondary-container">
                 Shift #{activeShift.id}
               </span>
+              <button
+                type="button"
+                onClick={() => setCashMovementOpen(true)}
+                className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+              >
+                Kas Laci
+              </button>
               <button
                 type="button"
                 onClick={() => setClosingShift(activeShift)}
@@ -1031,6 +1041,21 @@ function PosWorkspace({
               setPendingPaymentAfterShift(false)
               setPaymentOpen(true)
             }
+          }}
+        />
+      )}
+
+      {cashMovementOpen && activeShift && (
+        <CashMovementModal
+          shift={activeShift}
+          onClose={() => setCashMovementOpen(false)}
+          onRecorded={(mov) => {
+            const label =
+              mov.movement_type === 'CASH_IN' ? 'Kas Masuk' : 'Kas Keluar'
+            setFeedback({
+              tone: 'ok',
+              text: `${label} ${formatIDR(mov.amount)} dicatat · ${mov.reason}`,
+            })
           }}
         />
       )}

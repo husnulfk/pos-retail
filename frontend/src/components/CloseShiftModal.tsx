@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 
 import {
   closeShift,
+  getCurrentShiftCashMovements,
   type CashierShift,
   type CloseShiftResult,
+  type ShiftCashMovementsSummary,
 } from '../lib/shiftApi'
 import { formatIDR, useAuthStore } from '../stores'
 
@@ -26,7 +28,24 @@ export function CloseShiftModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [summary, setSummary] = useState<CloseShiftResult | null>(null)
+  const [cashSummary, setCashSummary] =
+    useState<ShiftCashMovementsSummary | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (!token) return
+    let active = true
+    void getCurrentShiftCashMovements(token)
+      .then((data) => {
+        if (active) setCashSummary(data)
+      })
+      .catch(() => {
+        // Non-blocking preview; backend recalculates authoritative totals on close.
+      })
+    return () => {
+      active = false
+    }
+  }, [token])
 
   useEffect(() => {
     const id = requestAnimationFrame(() => {
@@ -137,6 +156,18 @@ export function CloseShiftModal({
                   {formatIDR(summary.qris_sales)}
                 </dd>
               </div>
+              <div className="flex justify-between">
+                <dt className="text-md-on-surface-variant">Total Cash In</dt>
+                <dd className="font-mono text-md-primary tabular-nums">
+                  +{formatIDR(summary.total_cash_in)}
+                </dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-md-on-surface-variant">Total Cash Out</dt>
+                <dd className="font-mono text-md-error tabular-nums">
+                  −{formatIDR(summary.total_cash_out)}
+                </dd>
+              </div>
               <div className="flex justify-between border-t border-md-outline-variant/60 pt-2">
                 <dt className="text-md-on-surface-variant">Ekspektasi Laci</dt>
                 <dd className="font-mono font-medium text-md-on-surface tabular-nums">
@@ -174,6 +205,29 @@ export function CloseShiftModal({
               Hitung uang tunai di laci lalu masukkan nominalnya untuk menutup
               shift.
             </p>
+
+            {cashSummary && (
+              <dl className="space-y-1.5 rounded-2xl bg-md-surface-container-low p-3.5 text-xs">
+                <div className="flex justify-between">
+                  <dt className="text-md-on-surface-variant">Modal Awal</dt>
+                  <dd className="font-mono text-md-on-surface tabular-nums">
+                    {formatIDR(shift.opening_cash)}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-md-on-surface-variant">Total Cash In</dt>
+                  <dd className="font-mono text-md-primary tabular-nums">
+                    +{formatIDR(cashSummary.total_cash_in)}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-md-on-surface-variant">Total Cash Out</dt>
+                  <dd className="font-mono text-md-error tabular-nums">
+                    −{formatIDR(cashSummary.total_cash_out)}
+                  </dd>
+                </div>
+              </dl>
+            )}
 
             <div>
               <label

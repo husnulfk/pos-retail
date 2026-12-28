@@ -31,6 +31,8 @@ type Store interface {
 	GetActiveShift(ctx context.Context, cashierID int64) (*Shift, error)
 	OpenShift(ctx context.Context, cashierID int64, req OpenShiftRequest) (Shift, error)
 	CloseShift(ctx context.Context, cashierID int64, req CloseShiftRequest) (CloseShiftResult, error)
+	ListShiftCashMovements(ctx context.Context, cashierID int64) (ShiftCashMovementsSummary, error)
+	RecordShiftCashMovement(ctx context.Context, cashierID int64, req ShiftCashMovementRequest) (ShiftCashMovement, error)
 
 	ListPromotions(ctx context.Context, activeOnly bool) ([]Promotion, error)
 	GetPromotion(ctx context.Context, id int64) (Promotion, error)
@@ -361,7 +363,19 @@ func (s *OracleStore) CloseShift(ctx context.Context, cashierID int64, req Close
 		return CloseShiftResult{}, err
 	}
 
-	expectedCash := sh.OpeningCash + stats.CashSales
+	var cashMov struct {
+		TotalCashIn  int64 `db:"TOTAL_CASH_IN"`
+		TotalCashOut int64 `db:"TOTAL_CASH_OUT"`
+	}
+	if err := s.db.GetContext(ctx, &cashMov, `
+		SELECT NVL(SUM(CASE WHEN movement_type = 'CASH_IN' THEN amount ELSE 0 END), 0) AS total_cash_in,
+		       NVL(SUM(CASE WHEN movement_type = 'CASH_OUT' THEN amount ELSE 0 END), 0) AS total_cash_out
+		  FROM shift_cash_movements
+		 WHERE shift_id = :1`, sh.ID); err != nil {
+		return CloseShiftResult{}, err
+	}
+
+	expectedCash := sh.OpeningCash + stats.CashSales + cashMov.TotalCashIn - cashMov.TotalCashOut
 	variance := req.ClosingCash - expectedCash
 	closedAt := time.Now()
 
@@ -391,12 +405,86 @@ func (s *OracleStore) CloseShift(ctx context.Context, cashierID int64, req Close
 		OpeningCash:      sh.OpeningCash,
 		CashSales:        stats.CashSales,
 		QrisSales:        stats.QrisSales,
+		TotalCashIn:      cashMov.TotalCashIn,
+		TotalCashOut:     cashMov.TotalCashOut,
 		TransactionCount: stats.TrxCount,
 		ExpectedCash:     expectedCash,
 		ClosingCash:      req.ClosingCash,
 		CashVariance:     variance,
 		Status:           "CLOSED",
 	}, nil
+}
+
+func (s *OracleStore) ListShiftCashMovements(ctx context.Context, cashierID int64) (ShiftCashMovementsSummary, error) {
+	sh, err := s.GetActiveShift(ctx, cashierID)
+	if err != nil {
+		return ShiftCashMovementsSummary{}, err
+	}
+	if sh == nil {
+		return ShiftCashMovementsSummary{}, ErrShiftNotOpen
+	}
+
+	var rows []ShiftCashMovement
+	if err := s.db.SelectContext(ctx, &rows, `
+		SELECT id, shift_id, created_by, movement_type, amount, reason, created_at
+		  FROM shift_cash_movements
+		 WHERE shift_id = :1
+		 ORDER BY created_at DESC, id DESC`, sh.ID); err != nil {
+		return ShiftCashMovementsSummary{}, err
+	}
+	if rows == nil {
+		rows = []ShiftCashMovement{}
+	}
+
+	var totalIn, totalOut int64
+	for _, r := range rows {
+		if r.MovementType == CashMovementIn {
+			totalIn += r.Amount
+		} else if r.MovementType == CashMovementOut {
+			totalOut += r.Amount
+		}
+	}
+
+	return ShiftCashMovementsSummary{
+		ShiftID:      sh.ID,
+		TotalCashIn:  totalIn,
+		TotalCashOut: totalOut,
+		NetCash:      totalIn - totalOut,
+		Movements:    rows,
+	}, nil
+}
+
+func (s *OracleStore) RecordShiftCashMovement(ctx context.Context, cashierID int64, req ShiftCashMovementRequest) (ShiftCashMovement, error) {
+	sh, err := s.GetActiveShift(ctx, cashierID)
+	if err != nil {
+		return ShiftCashMovement{}, err
+	}
+	if sh == nil {
+		return ShiftCashMovement{}, ErrShiftNotOpen
+	}
+
+	var movID int64
+	_, err = s.db.ExecContext(ctx,
+		`BEGIN sp_shift_record_cash_movement(:1, :2, :3, :4, :5, :6); END;`,
+		sh.ID,
+		cashierID,
+		strings.ToUpper(strings.TrimSpace(req.MovementType)),
+		req.Amount,
+		strings.TrimSpace(req.Reason),
+		sql.Out{Dest: &movID},
+	)
+	if err != nil {
+		return ShiftCashMovement{}, mapOracleErr(err)
+	}
+
+	var mov ShiftCashMovement
+	if err := s.db.GetContext(ctx, &mov, `
+		SELECT id, shift_id, created_by, movement_type, amount, reason, created_at
+		  FROM shift_cash_movements
+		 WHERE id = :1`, movID); err != nil {
+		return ShiftCashMovement{}, err
+	}
+	return mov, nil
 }
 
 func mapOracleErr(err error) error {

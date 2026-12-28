@@ -21,6 +21,7 @@ type stubStore struct {
 	idem     map[string]CheckoutResult
 	movs     []StockMovement
 	shifts   map[int64]Shift
+	cashMovs map[int64][]ShiftCashMovement
 	promos   map[int64]Promotion
 	lastChk  CheckoutRequest
 }
@@ -31,9 +32,10 @@ func newStubStore() *stubStore {
 		products: map[int64]Product{
 			101: {ID: 101, CategoryID: 1, SKU: "MIN-001", Barcode: &bc, Name: "Aqua 600ml", Unit: "BTL", Price: 4000, StockQty: 10, IsTaxable: true, IsActive: true, UpdatedAt: time.Now()},
 		},
-		idem:   map[string]CheckoutResult{},
-		shifts: map[int64]Shift{},
-		promos: map[int64]Promotion{},
+		idem:     map[string]CheckoutResult{},
+		shifts:   map[int64]Shift{},
+		cashMovs: map[int64][]ShiftCashMovement{},
+		promos:   map[int64]Promotion{},
 	}
 }
 
@@ -125,19 +127,72 @@ func (s *stubStore) CloseShift(_ context.Context, cashierID int64, req CloseShif
 	if !ok {
 		return CloseShiftResult{}, ErrShiftNotOpen
 	}
+	var totalIn, totalOut int64
+	for _, m := range s.cashMovs[sh.ID] {
+		if m.MovementType == CashMovementIn {
+			totalIn += m.Amount
+		} else if m.MovementType == CashMovementOut {
+			totalOut += m.Amount
+		}
+	}
 	delete(s.shifts, cashierID)
-	expected := sh.OpeningCash
+	expected := sh.OpeningCash + totalIn - totalOut
 	return CloseShiftResult{
 		ID:           sh.ID,
 		CashierID:    cashierID,
 		OpenedAt:     sh.OpenedAt,
 		ClosedAt:     time.Now(),
 		OpeningCash:  sh.OpeningCash,
+		TotalCashIn:  totalIn,
+		TotalCashOut: totalOut,
 		ExpectedCash: expected,
 		ClosingCash:  req.ClosingCash,
 		CashVariance: req.ClosingCash - expected,
 		Status:       "CLOSED",
 	}, nil
+}
+func (s *stubStore) ListShiftCashMovements(_ context.Context, cashierID int64) (ShiftCashMovementsSummary, error) {
+	sh, ok := s.shifts[cashierID]
+	if !ok {
+		return ShiftCashMovementsSummary{}, ErrShiftNotOpen
+	}
+	rows := s.cashMovs[sh.ID]
+	if rows == nil {
+		rows = []ShiftCashMovement{}
+	}
+	var totalIn, totalOut int64
+	for _, m := range rows {
+		if m.MovementType == CashMovementIn {
+			totalIn += m.Amount
+		} else if m.MovementType == CashMovementOut {
+			totalOut += m.Amount
+		}
+	}
+	return ShiftCashMovementsSummary{
+		ShiftID:      sh.ID,
+		TotalCashIn:  totalIn,
+		TotalCashOut: totalOut,
+		NetCash:      totalIn - totalOut,
+		Movements:    rows,
+	}, nil
+}
+func (s *stubStore) RecordShiftCashMovement(_ context.Context, cashierID int64, req ShiftCashMovementRequest) (ShiftCashMovement, error) {
+	sh, ok := s.shifts[cashierID]
+	if !ok {
+		return ShiftCashMovement{}, ErrShiftNotOpen
+	}
+	rows := s.cashMovs[sh.ID]
+	mov := ShiftCashMovement{
+		ID:           int64(len(rows) + 1),
+		ShiftID:      sh.ID,
+		UserID:       cashierID,
+		MovementType: req.MovementType,
+		Amount:       req.Amount,
+		Reason:       req.Reason,
+		CreatedAt:    time.Now(),
+	}
+	s.cashMovs[sh.ID] = append([]ShiftCashMovement{mov}, rows...)
+	return mov, nil
 }
 func (s *stubStore) ListPromotions(_ context.Context, activeOnly bool) ([]Promotion, error) {
 	now := time.Now()
@@ -250,18 +305,78 @@ func TestPOSHandlers(t *testing.T) {
 		return rec
 	}
 
-	// 1. Shift open, current & close
+	// 1. Shift open, current, cash movements & close
 	if rec := doReq(http.MethodGet, "/api/v1/shifts/current", cashierTok, "", nil); rec.Code != http.StatusOK {
 		t.Fatalf("get current shift: got %d, want 200", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/shifts/current/cash-movements", cashierTok, "", nil); rec.Code != http.StatusConflict {
+		t.Fatalf("cash movements without open shift: got %d, want 409", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/shifts/current/cash-movements", "", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("cash movements without token: got %d, want 401", rec.Code)
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/shifts/open", cashierTok, "", map[string]any{"opening_cash": 200000}); rec.Code != http.StatusCreated {
 		t.Fatalf("open shift: got %d, want 201 (%s)", rec.Code, rec.Body.String())
 	}
-	if rec := doReq(http.MethodPost, "/api/v1/shifts/close", cashierTok, "", map[string]any{"closing_cash": 200000}); rec.Code != http.StatusOK {
+	for _, bad := range []map[string]any{
+		{"movement_type": "DROP", "amount": 10000, "reason": "Salah tipe"},
+		{"movement_type": "CASH_IN", "amount": 0, "reason": "Nol"},
+		{"movement_type": "CASH_OUT", "amount": 5000, "reason": "   "},
+	} {
+		if rec := doReq(http.MethodPost, "/api/v1/shifts/current/cash-movements", cashierTok, "", bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid cash movement %v: got %d, want 400 (%s)", bad, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/current/cash-movements", cashierTok, "", map[string]any{"movement_type": "CASH_IN", "amount": 50000, "reason": "Tambah kembalian"}); rec.Code != http.StatusCreated {
+		t.Fatalf("cash in: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/current/cash-movements", spvTok, "", map[string]any{"movement_type": "CASH_OUT", "amount": 10000, "reason": "Spv test"}); rec.Code != http.StatusConflict {
+		t.Fatalf("spv without own open shift: got %d, want 409", rec.Code)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/current/cash-movements", cashierTok, "", map[string]any{"movement_type": "CASH_OUT", "amount": 15000, "reason": "Beli kantong plastik"}); rec.Code != http.StatusCreated {
+		t.Fatalf("cash out: got %d, want 201 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/shifts/current/cash-movements", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("list cash movements: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	} else {
+		var body struct {
+			Data ShiftCashMovementsSummary `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode cash movements: %v", err)
+		}
+		if body.Data.TotalCashIn != 50000 || body.Data.TotalCashOut != 15000 || body.Data.NetCash != 35000 || len(body.Data.Movements) != 2 {
+			t.Fatalf("unexpected cash movement summary: %+v", body.Data)
+		}
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/shifts/close", cashierTok, "", map[string]any{"closing_cash": 230000}); rec.Code != http.StatusOK {
 		t.Fatalf("close shift: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	} else {
+		var body struct {
+			Data CloseShiftResult `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode close shift: %v", err)
+		}
+		// expected = 200000 + 50000 - 15000 = 235000; variance = 230000 - 235000 = -5000
+		if body.Data.TotalCashIn != 50000 || body.Data.TotalCashOut != 15000 || body.Data.ExpectedCash != 235000 || body.Data.CashVariance != -5000 {
+			t.Fatalf("unexpected close shift result: %+v", body.Data)
+		}
 	}
 	if rec := doReq(http.MethodPost, "/api/v1/shifts/close", cashierTok, "", map[string]any{"closing_cash": 200000}); rec.Code != http.StatusConflict {
 		t.Fatalf("close shift when none open: got %d, want 409", rec.Code)
+	}
+	// Verify SUPERVISOR and ADMIN can also open and record cash movements.
+	for _, tok := range []string{spvTok, adminTok} {
+		if rec := doReq(http.MethodPost, "/api/v1/shifts/open", tok, "", map[string]any{"opening_cash": 100000}); rec.Code != http.StatusCreated {
+			t.Fatalf("role open shift: got %d, want 201", rec.Code)
+		}
+		if rec := doReq(http.MethodPost, "/api/v1/shifts/current/cash-movements", tok, "", map[string]any{"movement_type": "CASH_IN", "amount": 5000, "reason": "Tes role"}); rec.Code != http.StatusCreated {
+			t.Fatalf("role cash movement: got %d, want 201", rec.Code)
+		}
+		if rec := doReq(http.MethodGet, "/api/v1/shifts/current/cash-movements", tok, "", nil); rec.Code != http.StatusOK {
+			t.Fatalf("role list cash movements: got %d, want 200", rec.Code)
+		}
 	}
 
 	// 2. Catalog sync & Product RBAC
