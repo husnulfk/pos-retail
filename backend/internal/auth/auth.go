@@ -31,12 +31,12 @@ var (
 )
 
 type User struct {
-	ID           int64  `json:"id"`
-	Username     string `json:"username"`
-	FullName     string `json:"full_name"`
-	PasswordHash string `json:"-"`
-	Role         string `json:"role"`
-	IsActive     bool   `json:"is_active"`
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	FullName string `json:"full_name"`
+	PinHash  string `json:"-"`
+	Role     string `json:"role"`
+	IsActive bool   `json:"is_active"`
 }
 
 type Claims struct {
@@ -62,8 +62,8 @@ func NewOracleStore(db *sqlx.DB) *OracleStore {
 
 func (s *OracleStore) GetUserByUsername(ctx context.Context, username string) (User, error) {
 	var (
-		id, isActive, found       int64
-		fullName, passHash, role  string
+		id, isActive, found     int64
+		fullName, pinHash, role string
 	)
 	// go-ora requires explicit Size on string OUT params to avoid ORA-06502 buffer too small.
 	_, err := s.db.ExecContext(ctx,
@@ -71,7 +71,7 @@ func (s *OracleStore) GetUserByUsername(ctx context.Context, username string) (U
 		username,
 		sql.Out{Dest: &id},
 		go_ora.Out{Dest: &fullName, Size: 255},
-		go_ora.Out{Dest: &passHash, Size: 255},
+		go_ora.Out{Dest: &pinHash, Size: 255},
 		go_ora.Out{Dest: &role, Size: 50},
 		sql.Out{Dest: &isActive},
 		sql.Out{Dest: &found},
@@ -83,12 +83,12 @@ func (s *OracleStore) GetUserByUsername(ctx context.Context, username string) (U
 		return User{}, ErrUserNotFound
 	}
 	return User{
-		ID:           id,
-		Username:     strings.TrimSpace(username),
-		FullName:     fullName,
-		PasswordHash: passHash,
-		Role:         role,
-		IsActive:     isActive == 1,
+		ID:       id,
+		Username: strings.TrimSpace(username),
+		FullName: fullName,
+		PinHash:  pinHash,
+		Role:     role,
+		IsActive: isActive == 1,
 	}, nil
 }
 
@@ -189,14 +189,33 @@ func NewHandler(store Store, tokens *TokenManager) *Handler {
 
 type loginRequest struct {
 	Username string `json:"username" binding:"required"`
-	Password string `json:"password" binding:"required"`
+	Pin      string `json:"pin" binding:"required"`
+}
+
+func isValidPin(pin string) bool {
+	if len(pin) < 4 || len(pin) > 8 {
+		return false
+	}
+	for _, r := range pin {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) Login(c *gin.Context) {
 	var req loginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
-			"error": gin.H{"code": "INVALID_REQUEST", "message": "username dan password wajib diisi"},
+			"error": gin.H{"code": "INVALID_REQUEST", "message": "username dan PIN wajib diisi"},
+		})
+		return
+	}
+	pin := strings.TrimSpace(req.Pin)
+	if !isValidPin(pin) {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": gin.H{"code": "INVALID_REQUEST", "message": "PIN harus berupa 4-8 digit angka"},
 		})
 		return
 	}
@@ -205,7 +224,7 @@ func (h *Handler) Login(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			c.JSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{"code": "INVALID_CREDENTIALS", "message": "username atau password salah"},
+				"error": gin.H{"code": "INVALID_CREDENTIALS", "message": "username atau PIN salah"},
 			})
 			return
 		}
@@ -224,10 +243,10 @@ func (h *Handler) Login(c *gin.Context) {
 		return
 	}
 
-	if !VerifyPassword(user.PasswordHash, req.Password) {
-		_ = h.store.LogAuthEvent(c.Request.Context(), user.ID, "LOGIN_FAILED", "password salah")
+	if user.PinHash == "" || !VerifyPassword(user.PinHash, pin) {
+		_ = h.store.LogAuthEvent(c.Request.Context(), user.ID, "LOGIN_FAILED", "pin salah")
 		c.JSON(http.StatusUnauthorized, gin.H{
-			"error": gin.H{"code": "INVALID_CREDENTIALS", "message": "username atau password salah"},
+			"error": gin.H{"code": "INVALID_CREDENTIALS", "message": "username atau PIN salah"},
 		})
 		return
 	}

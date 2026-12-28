@@ -37,6 +37,10 @@ type Store interface {
 	CreatePromotion(ctx context.Context, userID int64, req PromotionUpsertRequest) (int64, error)
 	UpdatePromotion(ctx context.Context, id int64, req PromotionUpsertRequest) error
 	DeletePromotion(ctx context.Context, id int64) error
+
+	GetDailySalesReport(ctx context.Context, from, to time.Time) (DailySalesReport, error)
+	GetProductMarginReport(ctx context.Context, from, to time.Time, limit int) (ProductMarginReport, error)
+	GetPeakCashierReport(ctx context.Context, from, to time.Time) (PeakCashierReport, error)
 }
 
 type OracleStore struct {
@@ -649,4 +653,180 @@ func (s *OracleStore) DeletePromotion(ctx context.Context, id int64) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func roundPct(num, den int64) float64 {
+	if den <= 0 {
+		return 0
+	}
+	return float64(int64(float64(num)/float64(den)*1000+0.5)) / 10
+}
+
+func (s *OracleStore) GetDailySalesReport(ctx context.Context, from, to time.Time) (DailySalesReport, error) {
+	rep := DailySalesReport{
+		From:            from.Format("2006-01-02"),
+		To:              to.AddDate(0, 0, -1).Format("2006-01-02"),
+		ByPaymentMethod: []PaymentMethodBreakdown{},
+		DailySeries:     []DailySalesPoint{},
+	}
+
+	_, err := s.db.ExecContext(ctx,
+		`BEGIN sp_report_daily_summary(:1, :2, :3, :4, :5, :6, :7, :8); END;`,
+		from, to,
+		sql.Out{Dest: &rep.TransactionCount},
+		sql.Out{Dest: &rep.GrossSales},
+		sql.Out{Dest: &rep.TotalDiscount},
+		sql.Out{Dest: &rep.TotalTax},
+		sql.Out{Dest: &rep.NetSales},
+		sql.Out{Dest: &rep.AverageBasket},
+	)
+	if err != nil {
+		return DailySalesReport{}, mapOracleErr(err)
+	}
+
+	if err := s.db.SelectContext(ctx, &rep.ByPaymentMethod, `
+		SELECT payment_method,
+		       COUNT(*) AS trx_count,
+		       NVL(SUM(total_amount), 0) AS net_sales
+		  FROM transactions
+		 WHERE status = 'COMPLETED'
+		   AND created_at >= :1 AND created_at < :2
+		 GROUP BY payment_method
+		 ORDER BY net_sales DESC`, from, to); err != nil {
+		return DailySalesReport{}, err
+	}
+
+	if err := s.db.SelectContext(ctx, &rep.DailySeries, `
+		SELECT TO_CHAR(created_at, 'YYYY-MM-DD') AS sales_date,
+		       COUNT(*) AS trx_count,
+		       NVL(SUM(subtotal_amount), 0) AS gross_sales,
+		       NVL(SUM(discount_amount), 0) AS total_discount,
+		       NVL(SUM(total_amount), 0) AS net_sales
+		  FROM transactions
+		 WHERE status = 'COMPLETED'
+		   AND created_at >= :1 AND created_at < :2
+		 GROUP BY TO_CHAR(created_at, 'YYYY-MM-DD')
+		 ORDER BY sales_date ASC`, from, to); err != nil {
+		return DailySalesReport{}, err
+	}
+
+	return rep, nil
+}
+
+func (s *OracleStore) GetProductMarginReport(ctx context.Context, from, to time.Time, limit int) (ProductMarginReport, error) {
+	limit = clampLimit(limit, 10, 50)
+	rep := ProductMarginReport{
+		From:               from.Format("2006-01-02"),
+		To:                 to.AddDate(0, 0, -1).Format("2006-01-02"),
+		TopProducts:        []ProductPerformanceRow{},
+		SlowMovingProducts: []SlowMovingProductRow{},
+	}
+
+	_, err := s.db.ExecContext(ctx,
+		`BEGIN sp_report_margin_summary(:1, :2, :3, :4, :5, :6); END;`,
+		from, to,
+		sql.Out{Dest: &rep.TotalRevenue},
+		sql.Out{Dest: &rep.TotalCOGS},
+		sql.Out{Dest: &rep.GrossProfit},
+		sql.Out{Dest: &rep.TotalUnitsSold},
+	)
+	if err != nil {
+		return ProductMarginReport{}, mapOracleErr(err)
+	}
+	rep.GrossMarginPct = roundPct(rep.GrossProfit, rep.TotalRevenue)
+
+	if err := s.db.SelectContext(ctx, &rep.TopProducts, `
+		SELECT ti.product_id,
+		       p.sku,
+		       p.name,
+		       SUM(ti.qty) AS qty_sold,
+		       NVL(SUM(ti.subtotal), 0) AS revenue,
+		       NVL(SUM(ti.cost_price_snapshot * ti.qty), 0) AS cogs,
+		       NVL(SUM(ti.subtotal - (ti.cost_price_snapshot * ti.qty)), 0) AS gross_profit
+		  FROM transaction_items ti
+		  JOIN transactions t ON t.id = ti.transaction_id
+		  JOIN products p ON p.id = ti.product_id
+		 WHERE t.status = 'COMPLETED'
+		   AND t.created_at >= :1 AND t.created_at < :2
+		 GROUP BY ti.product_id, p.sku, p.name
+		 ORDER BY revenue DESC, qty_sold DESC
+		 FETCH FIRST :3 ROWS ONLY`, from, to, limit); err != nil {
+		return ProductMarginReport{}, err
+	}
+	for i := range rep.TopProducts {
+		rep.TopProducts[i].MarginPct = roundPct(rep.TopProducts[i].GrossProfit, rep.TopProducts[i].Revenue)
+	}
+
+	if err := s.db.SelectContext(ctx, &rep.SlowMovingProducts, `
+		SELECT p.id AS product_id,
+		       p.sku,
+		       p.name,
+		       p.stock_qty,
+		       NVL(sold.qty_sold, 0) AS qty_sold,
+		       (p.stock_qty * p.cost_price) AS stock_value
+		  FROM products p
+		  LEFT JOIN (
+		      SELECT ti.product_id, SUM(ti.qty) AS qty_sold
+		        FROM transaction_items ti
+		        JOIN transactions t ON t.id = ti.transaction_id
+		       WHERE t.status = 'COMPLETED'
+		         AND t.created_at >= :1 AND t.created_at < :2
+		       GROUP BY ti.product_id
+		  ) sold ON sold.product_id = p.id
+		 WHERE p.is_active = 1
+		   AND p.stock_qty > 0
+		 ORDER BY NVL(sold.qty_sold, 0) ASC, (p.stock_qty * p.cost_price) DESC
+		 FETCH FIRST :3 ROWS ONLY`, from, to, limit); err != nil {
+		return ProductMarginReport{}, err
+	}
+
+	return rep, nil
+}
+
+func (s *OracleStore) GetPeakCashierReport(ctx context.Context, from, to time.Time) (PeakCashierReport, error) {
+	rep := PeakCashierReport{
+		From:          from.Format("2006-01-02"),
+		To:            to.AddDate(0, 0, -1).Format("2006-01-02"),
+		HourlyTraffic: []HourlyTrafficRow{},
+		Cashiers:      []CashierPerformanceRow{},
+	}
+
+	if err := s.db.SelectContext(ctx, &rep.HourlyTraffic, `
+		SELECT TO_NUMBER(TO_CHAR(created_at, 'HH24')) AS hour_of_day,
+		       COUNT(*) AS trx_count,
+		       NVL(SUM(total_amount), 0) AS net_sales
+		  FROM transactions
+		 WHERE status = 'COMPLETED'
+		   AND created_at >= :1 AND created_at < :2
+		 GROUP BY TO_NUMBER(TO_CHAR(created_at, 'HH24'))
+		 ORDER BY hour_of_day ASC`, from, to); err != nil {
+		return PeakCashierReport{}, err
+	}
+
+	var maxTrx int64
+	for i := range rep.HourlyTraffic {
+		if rep.HourlyTraffic[i].TransactionCount > maxTrx {
+			maxTrx = rep.HourlyTraffic[i].TransactionCount
+			h := rep.HourlyTraffic[i].Hour
+			rep.PeakHour = &h
+		}
+	}
+
+	if err := s.db.SelectContext(ctx, &rep.Cashiers, `
+		SELECT t.cashier_id,
+		       u.username,
+		       u.full_name,
+		       COUNT(*) AS trx_count,
+		       NVL(SUM(t.total_amount), 0) AS net_sales,
+		       CASE WHEN COUNT(*) > 0 THEN ROUND(SUM(t.total_amount) / COUNT(*)) ELSE 0 END AS avg_basket
+		  FROM transactions t
+		  JOIN users u ON u.id = t.cashier_id
+		 WHERE t.status = 'COMPLETED'
+		   AND t.created_at >= :1 AND t.created_at < :2
+		 GROUP BY t.cashier_id, u.username, u.full_name
+		 ORDER BY net_sales DESC`, from, to); err != nil {
+		return PeakCashierReport{}, err
+	}
+
+	return rep, nil
 }

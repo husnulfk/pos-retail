@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { loginWithPassword } from '../lib/authApi'
+import { loginWithPin } from '../lib/authApi'
 import { useAuthStore, type AuthUser } from '../stores'
 
 interface LoginPageProps {
@@ -11,8 +11,8 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
   const setSession = useAuthStore((s) => s.setSession)
 
   const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
+  const [pin, setPin] = useState('')
+  const [showPin, setShowPin] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const usernameRef = useRef<HTMLInputElement>(null)
@@ -22,7 +22,7 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
     return () => cancelAnimationFrame(id)
   }, [])
 
-  const canSubmit = !submitting && username.trim().length > 0 && password.length > 0
+  const canSubmit = !submitting && username.trim().length > 0 && pin.length >= 4
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -30,14 +30,14 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
     setSubmitting(true)
     setError(null)
     try {
-      const res = await loginWithPassword(username, password)
+      const res = await loginWithPin(username, pin)
       setSession(res.access_token, res.user)
       onLoggedIn(res.user)
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : 'Gagal masuk. Periksa username dan password Anda.',
+          : 'Gagal masuk. Periksa username dan PIN Anda.',
       )
     } finally {
       setSubmitting(false)
@@ -118,36 +118,36 @@ export function LoginPage({ onLoggedIn }: LoginPageProps) {
 
             <div>
               <label
-                htmlFor="login-password"
+                htmlFor="login-pin"
                 className="mb-1.5 block text-xs font-medium tracking-wide text-md-on-surface-variant"
               >
-                Password
+                PIN (6 digit)
               </label>
               <div className="relative">
                 <input
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
+                  id="login-pin"
+                  type={showPin ? 'text' : 'password'}
+                  inputMode="numeric"
                   autoComplete="current-password"
+                  maxLength={6}
                   required
                   disabled={submitting}
-                  value={password}
+                  value={pin}
                   onChange={(e) => {
-                    setPassword(e.target.value)
+                    setPin(e.target.value.replace(/\D/g, '').slice(0, 6))
                     if (error) setError(null)
                   }}
-                  placeholder="Masukkan password"
-                  className="h-12 w-full rounded-xl border border-md-outline bg-transparent pr-20 pl-4 text-base text-md-on-surface placeholder:text-md-on-surface-variant/60 transition-colors hover:border-md-on-surface focus:border-2 focus:border-md-primary focus:outline-none disabled:opacity-50"
+                  placeholder="Masukkan PIN 6 digit"
+                  className="h-12 w-full rounded-xl border border-md-outline bg-transparent pr-20 pl-4 font-mono text-base tracking-[0.25em] text-md-on-surface placeholder:font-sans placeholder:tracking-normal placeholder:text-md-on-surface-variant/60 transition-colors hover:border-md-on-surface focus:border-2 focus:border-md-primary focus:outline-none disabled:opacity-50"
                 />
                 <button
                   type="button"
                   disabled={submitting}
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={
-                    showPassword ? 'Sembunyikan password' : 'Tampilkan password'
-                  }
+                  onClick={() => setShowPin((prev) => !prev)}
+                  aria-label={showPin ? 'Sembunyikan PIN' : 'Tampilkan PIN'}
                   className="absolute top-1/2 right-2 -translate-y-1/2 rounded-full px-3 py-1.5 text-xs font-medium text-md-primary transition-colors hover:bg-md-primary/8"
                 >
-                  {showPassword ? 'Tutup' : 'Lihat'}
+                  {showPin ? 'Tutup' : 'Lihat'}
                 </button>
               </div>
             </div>

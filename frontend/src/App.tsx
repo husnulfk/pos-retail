@@ -7,6 +7,7 @@ import { OpenShiftModal } from './components/OpenShiftModal'
 import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
 import { PromoManagerModal } from './components/PromoManagerModal'
+import { ReportsModal } from './components/ReportsModal'
 import {
   findByBarcodeSync,
   hasProductInCatalog,
@@ -95,6 +96,7 @@ function PosWorkspace({
   const [holdOpen, setHoldOpen] = useState(false)
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [promoOpen, setPromoOpen] = useState(false)
+  const [reportsOpen, setReportsOpen] = useState(false)
   const [activePromos, setActivePromos] = useState<Promotion[]>([])
   const [couponDraft, setCouponDraft] = useState(couponCode)
   const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
@@ -114,6 +116,7 @@ function PosWorkspace({
     holdOpen ||
     paymentOpen ||
     promoOpen ||
+    reportsOpen ||
     shiftModalOpen ||
     closingShift !== null
   const promoEval = useMemo(
@@ -476,6 +479,15 @@ function PosWorkspace({
               className="h-10 rounded-full bg-md-primary px-4 text-xs font-medium text-md-on-primary transition-colors hover:bg-md-primary/92"
             >
               Buka Shift
+            </button>
+          )}
+          {(user?.role === 'ADMIN' || user?.role === 'SUPERVISOR') && (
+            <button
+              type="button"
+              onClick={() => setReportsOpen(true)}
+              className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+            >
+              Laporan
             </button>
           )}
           {user?.role === 'ADMIN' && (
@@ -996,6 +1008,10 @@ function PosWorkspace({
           onClose={() => setPromoOpen(false)}
           onChanged={() => void refreshActivePromos()}
         />
+      )}
+
+      {reportsOpen && (
+        <ReportsModal onClose={() => setReportsOpen(false)} />
       )}
 
       {shiftModalOpen && (

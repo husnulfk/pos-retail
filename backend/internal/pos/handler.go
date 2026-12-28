@@ -55,6 +55,11 @@ func (h *Handler) RegisterRoutes(v1 *gin.RouterGroup, tokens *auth.TokenManager)
 	protected.PUT("/promotions/:id", adminOnly, h.UpdatePromotion)
 	protected.DELETE("/promotions/:id", adminOnly, h.DeletePromotion)
 	protected.POST("/promotions/evaluate", h.EvaluatePromotions)
+
+	// Laporan & Analitik (MVP)
+	protected.GET("/reports/daily-sales", spvOrAdmin, h.GetDailySalesReport)
+	protected.GET("/reports/product-margin", spvOrAdmin, h.GetProductMarginReport)
+	protected.GET("/reports/peak-cashiers", spvOrAdmin, h.GetPeakCashierReport)
 }
 
 func (h *Handler) ListCategories(c *gin.Context) {
@@ -417,6 +422,75 @@ func (h *Handler) evaluateCartItems(c *gin.Context, items []CheckoutItemRequest,
 		})
 	}
 	return EvaluatePromotions(evalItems, promos, couponCode, time.Now())
+}
+
+func parseReportDateRange(c *gin.Context) (time.Time, time.Time, error) {
+	now := time.Now()
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	from := today.AddDate(0, 0, -6)
+	to := today.AddDate(0, 0, 1)
+
+	if rawFrom := strings.TrimSpace(c.Query("from")); rawFrom != "" {
+		t, err := time.ParseInLocation("2006-01-02", rawFrom, now.Location())
+		if err != nil {
+			return time.Time{}, time.Time{}, errors.New("parameter from harus berformat YYYY-MM-DD")
+		}
+		from = t
+	}
+	if rawTo := strings.TrimSpace(c.Query("to")); rawTo != "" {
+		t, err := time.ParseInLocation("2006-01-02", rawTo, now.Location())
+		if err != nil {
+			return time.Time{}, time.Time{}, errors.New("parameter to harus berformat YYYY-MM-DD")
+		}
+		to = t.AddDate(0, 0, 1)
+	}
+	if !from.Before(to) {
+		return time.Time{}, time.Time{}, errors.New("tanggal from tidak boleh melebihi to")
+	}
+	return from, to, nil
+}
+
+func (h *Handler) GetDailySalesReport(c *gin.Context) {
+	from, to, err := parseReportDateRange(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	rep, err := h.store.GetDailySalesReport(c.Request.Context(), from, to)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": rep})
+}
+
+func (h *Handler) GetProductMarginReport(c *gin.Context) {
+	from, to, err := parseReportDateRange(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	rep, err := h.store.GetProductMarginReport(c.Request.Context(), from, to, limit)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": rep})
+}
+
+func (h *Handler) GetPeakCashierReport(c *gin.Context) {
+	from, to, err := parseReportDateRange(c)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, errBody("INVALID_REQUEST", err.Error()))
+		return
+	}
+	rep, err := h.store.GetPeakCashierReport(c.Request.Context(), from, to)
+	if err != nil {
+		writeErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": rep})
 }
 
 func parseIDParam(c *gin.Context, key string) (int64, error) {

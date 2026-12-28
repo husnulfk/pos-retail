@@ -248,3 +248,85 @@ type PromoEvaluation struct {
 	AppliedPromos      []AppliedPromo  `json:"applied_promos"`
 	AppliedCoupon      string          `json:"applied_coupon,omitempty"`
 }
+
+type PaymentMethodBreakdown struct {
+	PaymentMethod    string `db:"PAYMENT_METHOD" json:"payment_method"`
+	TransactionCount int64  `db:"TRX_COUNT" json:"transaction_count"`
+	NetSales         int64  `db:"NET_SALES" json:"net_sales"`
+}
+
+type DailySalesPoint struct {
+	SalesDate        string `db:"SALES_DATE" json:"sales_date"`
+	TransactionCount int64  `db:"TRX_COUNT" json:"transaction_count"`
+	GrossSales       int64  `db:"GROSS_SALES" json:"gross_sales"`
+	TotalDiscount    int64  `db:"TOTAL_DISCOUNT" json:"total_discount"`
+	NetSales         int64  `db:"NET_SALES" json:"net_sales"`
+}
+
+type DailySalesReport struct {
+	From             string                   `json:"from"`
+	To               string                   `json:"to"`
+	TransactionCount int64                    `json:"transaction_count"`
+	GrossSales       int64                    `json:"gross_sales"`
+	TotalDiscount    int64                    `json:"total_discount"`
+	TotalTax         int64                    `json:"total_tax"`
+	NetSales         int64                    `json:"net_sales"`
+	AverageBasket    int64                    `json:"average_basket"`
+	ByPaymentMethod  []PaymentMethodBreakdown `json:"by_payment_method"`
+	DailySeries      []DailySalesPoint        `json:"daily_series"`
+}
+
+type ProductPerformanceRow struct {
+	ProductID   int64   `db:"PRODUCT_ID" json:"product_id"`
+	SKU         string  `db:"SKU" json:"sku"`
+	Name        string  `db:"NAME" json:"name"`
+	QtySold     int64   `db:"QTY_SOLD" json:"qty_sold"`
+	Revenue     int64   `db:"REVENUE" json:"revenue"`
+	COGS        int64   `db:"COGS" json:"cogs"`
+	GrossProfit int64   `db:"GROSS_PROFIT" json:"gross_profit"`
+	MarginPct   float64 `db:"-" json:"margin_pct"`
+}
+
+type SlowMovingProductRow struct {
+	ProductID  int64  `db:"PRODUCT_ID" json:"product_id"`
+	SKU        string `db:"SKU" json:"sku"`
+	Name       string `db:"NAME" json:"name"`
+	StockQty   int64  `db:"STOCK_QTY" json:"stock_qty"`
+	QtySold    int64  `db:"QTY_SOLD" json:"qty_sold"`
+	StockValue int64  `db:"STOCK_VALUE" json:"stock_value"`
+}
+
+type ProductMarginReport struct {
+	From               string                  `json:"from"`
+	To                 string                  `json:"to"`
+	TotalRevenue       int64                   `json:"total_revenue"`
+	TotalCOGS          int64                   `json:"total_cogs"`
+	GrossProfit        int64                   `json:"gross_profit"`
+	GrossMarginPct     float64                 `json:"gross_margin_pct"`
+	TotalUnitsSold     int64                   `json:"total_units_sold"`
+	TopProducts        []ProductPerformanceRow `json:"top_products"`
+	SlowMovingProducts []SlowMovingProductRow  `json:"slow_moving_products"`
+}
+
+type HourlyTrafficRow struct {
+	Hour             int   `db:"HOUR_OF_DAY" json:"hour"`
+	TransactionCount int64 `db:"TRX_COUNT" json:"transaction_count"`
+	NetSales         int64 `db:"NET_SALES" json:"net_sales"`
+}
+
+type CashierPerformanceRow struct {
+	CashierID        int64  `db:"CASHIER_ID" json:"cashier_id"`
+	Username         string `db:"USERNAME" json:"username"`
+	FullName         string `db:"FULL_NAME" json:"full_name"`
+	TransactionCount int64  `db:"TRX_COUNT" json:"transaction_count"`
+	NetSales         int64  `db:"NET_SALES" json:"net_sales"`
+	AverageBasket    int64  `db:"AVG_BASKET" json:"average_basket"`
+}
+
+type PeakCashierReport struct {
+	From          string                  `json:"from"`
+	To            string                  `json:"to"`
+	PeakHour      *int                    `json:"peak_hour"`
+	HourlyTraffic []HourlyTrafficRow      `json:"hourly_traffic"`
+	Cashiers      []CashierPerformanceRow `json:"cashiers"`
+}

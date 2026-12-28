@@ -60,17 +60,17 @@ func TestTokenManager_SignAndParse(t *testing.T) {
 func TestLoginAndRBAC(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	hash, err := HashPassword("password123")
+	hash, err := HashPassword("123456")
 	if err != nil {
 		t.Fatalf("hash failed: %v", err)
 	}
 
 	store := &memStore{
 		users: map[string]User{
-			"kasir01":  {ID: 3, Username: "kasir01", FullName: "Andi", PasswordHash: hash, Role: RoleCashier, IsActive: true},
-			"spv01":    {ID: 2, Username: "spv01", FullName: "Siti", PasswordHash: hash, Role: RoleSupervisor, IsActive: true},
-			"admin":    {ID: 1, Username: "admin", FullName: "Budi", PasswordHash: hash, Role: RoleAdmin, IsActive: true},
-			"inactive": {ID: 9, Username: "inactive", FullName: "Nonaktif", PasswordHash: hash, Role: RoleCashier, IsActive: false},
+			"kasir01":  {ID: 3, Username: "kasir01", FullName: "Andi", PinHash: hash, Role: RoleCashier, IsActive: true},
+			"spv01":    {ID: 2, Username: "spv01", FullName: "Siti", PinHash: hash, Role: RoleSupervisor, IsActive: true},
+			"admin":    {ID: 1, Username: "admin", FullName: "Budi", PinHash: hash, Role: RoleAdmin, IsActive: true},
+			"inactive": {ID: 9, Username: "inactive", FullName: "Nonaktif", PinHash: hash, Role: RoleCashier, IsActive: false},
 		},
 	}
 
@@ -87,8 +87,8 @@ func TestLoginAndRBAC(t *testing.T) {
 		c.Status(http.StatusOK)
 	})
 
-	login := func(username, password string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(map[string]string{"username": username, "password": password})
+	login := func(username, pin string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"username": username, "pin": pin})
 		req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -96,16 +96,19 @@ func TestLoginAndRBAC(t *testing.T) {
 		return rec
 	}
 
-	if rec := login("kasir01", "wrong"); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong password: got %d, want 401", rec.Code)
+	if rec := login("kasir01", "abc"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("non-digit pin: got %d, want 400", rec.Code)
 	}
-	if rec := login("inactive", "password123"); rec.Code != http.StatusForbidden {
+	if rec := login("kasir01", "999999"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong pin: got %d, want 401", rec.Code)
+	}
+	if rec := login("inactive", "123456"); rec.Code != http.StatusForbidden {
 		t.Fatalf("inactive user: got %d, want 403", rec.Code)
 	}
 
 	// Obtain tokens for each role
 	tokenFor := func(username string) string {
-		rec := login(username, "password123")
+		rec := login(username, "123456")
 		if rec.Code != http.StatusOK {
 			t.Fatalf("login %s: got %d, want 200", username, rec.Code)
 		}

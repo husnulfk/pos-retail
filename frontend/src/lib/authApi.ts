@@ -14,9 +14,9 @@ interface ApiErrorResponse {
   }
 }
 
-export async function loginWithPassword(
+export async function loginWithPin(
   username: string,
-  password: string,
+  pin: string,
   baseUrl = '/api/v1',
 ): Promise<LoginResponse> {
   const res = await fetch(`${baseUrl}/auth/login`, {
@@ -24,7 +24,7 @@ export async function loginWithPassword(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       username: username.trim(),
-      password,
+      pin: pin.trim(),
     }),
   })
 

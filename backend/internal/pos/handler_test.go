@@ -196,6 +196,30 @@ func (s *stubStore) DeletePromotion(_ context.Context, id int64) error {
 	delete(s.promos, id)
 	return nil
 }
+func (s *stubStore) GetDailySalesReport(_ context.Context, from, to time.Time) (DailySalesReport, error) {
+	return DailySalesReport{
+		From: from.Format("2006-01-02"), To: to.AddDate(0, 0, -1).Format("2006-01-02"),
+		TransactionCount: 2, GrossSales: 100000, TotalDiscount: 5000, TotalTax: 11000, NetSales: 106000, AverageBasket: 53000,
+		ByPaymentMethod: []PaymentMethodBreakdown{{PaymentMethod: "CASH", TransactionCount: 1, NetSales: 56000}},
+		DailySeries:     []DailySalesPoint{{SalesDate: from.Format("2006-01-02"), TransactionCount: 2, GrossSales: 100000, TotalDiscount: 5000, NetSales: 106000}},
+	}, nil
+}
+func (s *stubStore) GetProductMarginReport(_ context.Context, from, to time.Time, _ int) (ProductMarginReport, error) {
+	return ProductMarginReport{
+		From: from.Format("2006-01-02"), To: to.AddDate(0, 0, -1).Format("2006-01-02"),
+		TotalRevenue: 100000, TotalCOGS: 70000, GrossProfit: 30000, GrossMarginPct: 30, TotalUnitsSold: 10,
+		TopProducts:        []ProductPerformanceRow{{ProductID: 101, SKU: "MIN-001", Name: "Aqua 600ml", QtySold: 10, Revenue: 100000, COGS: 70000, GrossProfit: 30000, MarginPct: 30}},
+		SlowMovingProducts: []SlowMovingProductRow{{ProductID: 102, SKU: "SNK-001", Name: "Chitato", StockQty: 40, QtySold: 0, StockValue: 340000}},
+	}, nil
+}
+func (s *stubStore) GetPeakCashierReport(_ context.Context, from, to time.Time) (PeakCashierReport, error) {
+	peak := 12
+	return PeakCashierReport{
+		From: from.Format("2006-01-02"), To: to.AddDate(0, 0, -1).Format("2006-01-02"), PeakHour: &peak,
+		HourlyTraffic: []HourlyTrafficRow{{Hour: 12, TransactionCount: 3, NetSales: 90000}},
+		Cashiers:      []CashierPerformanceRow{{CashierID: 3, Username: "kasir01", FullName: "Andi", TransactionCount: 3, NetSales: 90000, AverageBasket: 30000}},
+	}, nil
+}
 
 func TestPOSHandlers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -323,5 +347,21 @@ func TestPOSHandlers(t *testing.T) {
 	}
 	if store.lastChk.DiscountAmount != 2000 {
 		t.Fatalf("checkout discount = %d, want 2000", store.lastChk.DiscountAmount)
+	}
+
+	// 5. Reports RBAC & Date Range Validation
+	if rec := doReq(http.MethodGet, "/api/v1/reports/daily-sales", cashierTok, "", nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier daily sales report: got %d, want 403", rec.Code)
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/reports/daily-sales?from=2026-12-27&to=2026-12-20", adminTok, "", nil); rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid date range: got %d, want 400", rec.Code)
+	}
+	for _, p := range []string{"/api/v1/reports/daily-sales", "/api/v1/reports/product-margin", "/api/v1/reports/peak-cashiers"} {
+		if rec := doReq(http.MethodGet, p, spvTok, "", nil); rec.Code != http.StatusOK {
+			t.Fatalf("supervisor GET %s: got %d, want 200 (%s)", p, rec.Code, rec.Body.String())
+		}
+		if rec := doReq(http.MethodGet, p, adminTok, "", nil); rec.Code != http.StatusOK {
+			t.Fatalf("admin GET %s: got %d, want 200 (%s)", p, rec.Code, rec.Body.String())
+		}
 	}
 }

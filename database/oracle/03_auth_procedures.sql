@@ -11,7 +11,16 @@
 SET DEFINE OFF;
 
 -- Indeks fungsional agar lookup case-insensitive di SP_AUTH_GET_USER tidak full table scan
-CREATE INDEX idx_users_username_lower ON users (LOWER(username));
+-- Idempotent: abaikan ORA-00955 jika indeks sudah ada saat skrip dijalankan ulang
+BEGIN
+    EXECUTE IMMEDIATE 'CREATE INDEX idx_users_username_lower ON users (LOWER(username))';
+EXCEPTION
+    WHEN OTHERS THEN
+        IF SQLCODE <> -955 THEN
+            RAISE;
+        END IF;
+END;
+/
 
 -- =============================================================================
 -- 1. SP_AUTH_GET_USER: Ambil data user untuk login JWT berdasarkan username
@@ -20,26 +29,26 @@ CREATE OR REPLACE PROCEDURE sp_auth_get_user (
     p_username      IN  VARCHAR2,
     p_id            OUT NUMBER,
     p_full_name     OUT VARCHAR2,
-    p_password_hash OUT VARCHAR2,
+    p_pin_hash      OUT VARCHAR2,
     p_role          OUT VARCHAR2,
     p_is_active     OUT NUMBER,
     p_found         OUT NUMBER
 ) AS
 BEGIN
-    SELECT id, full_name, password_hash, role, is_active
-      INTO p_id, p_full_name, p_password_hash, p_role, p_is_active
+    SELECT id, full_name, pin_hash, role, is_active
+      INTO p_id, p_full_name, p_pin_hash, p_role, p_is_active
       FROM users
      WHERE LOWER(username) = LOWER(TRIM(p_username));
 
     p_found := 1;
 EXCEPTION
     WHEN NO_DATA_FOUND THEN
-        p_id            := 0;
-        p_full_name     := NULL;
-        p_password_hash := NULL;
-        p_role          := NULL;
-        p_is_active     := 0;
-        p_found         := 0;
+        p_id        := 0;
+        p_full_name := NULL;
+        p_pin_hash  := NULL;
+        p_role      := NULL;
+        p_is_active := 0;
+        p_found     := 0;
 END sp_auth_get_user;
 /
 
