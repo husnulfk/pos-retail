@@ -26,8 +26,10 @@ const (
 )
 
 var (
-	ErrUserNotFound = errors.New("user not found")
-	ErrInvalidToken = errors.New("invalid or expired token")
+	ErrUserNotFound      = errors.New("user not found")
+	ErrInvalidToken      = errors.New("invalid or expired token")
+	ErrInvalidOverride   = errors.New("invalid supervisor credentials")
+	ErrOverrideForbidden = errors.New("supervisor or admin role required")
 )
 
 type User struct {
@@ -176,6 +178,41 @@ func HashPassword(plain string) (string, error) {
 
 func VerifyPassword(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
+}
+
+// VerifySupervisorOverride checks supervisor/admin credentials without altering the cashier session JWT.
+func VerifySupervisorOverride(ctx context.Context, store Store, username, pin, details string) (User, error) {
+	username = strings.TrimSpace(username)
+	pin = strings.TrimSpace(pin)
+	if username == "" || !isValidPin(pin) {
+		return User{}, ErrInvalidOverride
+	}
+
+	user, err := store.GetUserByUsername(ctx, username)
+	if err != nil {
+		if errors.Is(err, ErrUserNotFound) {
+			return User{}, ErrInvalidOverride
+		}
+		return User{}, err
+	}
+
+	if !user.IsActive {
+		_ = store.LogAuthEvent(ctx, user.ID, "SUPERVISOR_OVERRIDE_BLOCKED", details)
+		return User{}, ErrOverrideForbidden
+	}
+
+	if user.Role != RoleSupervisor && user.Role != RoleAdmin {
+		_ = store.LogAuthEvent(ctx, user.ID, "SUPERVISOR_OVERRIDE_DENIED", details)
+		return User{}, ErrOverrideForbidden
+	}
+
+	if user.PinHash == "" || !VerifyPassword(user.PinHash, pin) {
+		_ = store.LogAuthEvent(ctx, user.ID, "SUPERVISOR_OVERRIDE_FAILED", details)
+		return User{}, ErrInvalidOverride
+	}
+
+	_ = store.LogAuthEvent(ctx, user.ID, "SUPERVISOR_OVERRIDE_SUCCESS", details)
+	return user, nil
 }
 
 type Handler struct {

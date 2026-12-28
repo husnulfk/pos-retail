@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test src/db/catalogCache.test.ts src/stores/useCartStore.test.ts src/lib/promoEngine.test.ts src/lib/shiftApi.test.ts",
+    "test": "node --test src/db/catalogCache.test.ts src/stores/useCartStore.test.ts src/lib/promoEngine.test.ts src/lib/shiftApi.test.ts src/lib/transactionApi.test.ts",
     "preview": "vite preview"
   },
   "dependencies": {

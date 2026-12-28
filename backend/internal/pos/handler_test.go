@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,40 @@ type stubStore struct {
 	shifts   map[int64]Shift
 	cashMovs map[int64][]ShiftCashMovement
 	promos   map[int64]Promotion
+	trxs     map[int64]TransactionDetail
+	nextTrx  int64
 	lastChk  CheckoutRequest
+}
+
+type stubAuthStore struct {
+	users  map[string]auth.User
+	events []string
+}
+
+func newStubAuthStore() *stubAuthStore {
+	spvHash, _ := auth.HashPassword("222222")
+	adminHash, _ := auth.HashPassword("111111")
+	cashierHash, _ := auth.HashPassword("123456")
+	return &stubAuthStore{
+		users: map[string]auth.User{
+			"spv01":   {ID: 2, Username: "spv01", FullName: "Siti Rahma", PinHash: spvHash, Role: auth.RoleSupervisor, IsActive: true},
+			"admin":   {ID: 1, Username: "admin", FullName: "Budi Santoso", PinHash: adminHash, Role: auth.RoleAdmin, IsActive: true},
+			"kasir01": {ID: 3, Username: "kasir01", FullName: "Andi Pratama", PinHash: cashierHash, Role: auth.RoleCashier, IsActive: true},
+		},
+	}
+}
+
+func (s *stubAuthStore) GetUserByUsername(_ context.Context, username string) (auth.User, error) {
+	u, ok := s.users[strings.ToLower(strings.TrimSpace(username))]
+	if !ok {
+		return auth.User{}, auth.ErrUserNotFound
+	}
+	return u, nil
+}
+
+func (s *stubAuthStore) LogAuthEvent(_ context.Context, _ int64, action, details string) error {
+	s.events = append(s.events, action+":"+details)
+	return nil
 }
 
 func newStubStore() *stubStore {
@@ -36,6 +70,8 @@ func newStubStore() *stubStore {
 		shifts:   map[int64]Shift{},
 		cashMovs: map[int64][]ShiftCashMovement{},
 		promos:   map[int64]Promotion{},
+		trxs:     map[int64]TransactionDetail{},
+		nextTrx:  9001,
 	}
 }
 
@@ -86,9 +122,117 @@ func (s *stubStore) Checkout(_ context.Context, key string, _ int64, req Checkou
 	if req.PaidAmount < total {
 		return CheckoutResult{}, ErrInsufficientPayment
 	}
-	res := CheckoutResult{TransactionID: 9001, ReceiptNo: "INV-TEST-01", SubtotalAmount: p.Price * req.Items[0].Qty, TotalAmount: total, ChangeAmount: req.PaidAmount - total}
+	res := CheckoutResult{TransactionID: s.nextTrx, ReceiptNo: "INV-TEST-01", SubtotalAmount: p.Price * req.Items[0].Qty, TotalAmount: total, ChangeAmount: req.PaidAmount - total}
+	s.nextTrx++
+	p.StockQty -= req.Items[0].Qty
+	s.products[req.Items[0].ProductID] = p
+	s.trxs[res.TransactionID] = TransactionDetail{
+		TransactionSummary: TransactionSummary{
+			ID: res.TransactionID, ReceiptNo: res.ReceiptNo, ShiftID: req.ShiftID, CashierID: 3, CashierName: "Andi Pratama",
+			SubtotalAmount: res.SubtotalAmount, DiscountAmount: req.DiscountAmount, TaxAmount: 0, TotalAmount: total,
+			PaidAmount: req.PaidAmount, ChangeAmount: res.ChangeAmount, PaymentMethod: req.PaymentMethod, Status: "COMPLETED", CreatedAt: time.Now(),
+		},
+		Items: []TransactionItem{
+			{ID: 1, ProductID: p.ID, ProductName: p.Name, Qty: req.Items[0].Qty, UnitPrice: p.Price, DiscountAmount: req.Items[0].DiscountAmount, Subtotal: p.Price*req.Items[0].Qty - req.Items[0].DiscountAmount},
+		},
+		Returns: []TransactionReturnRecord{},
+	}
 	s.idem[key] = res
 	return res, nil
+}
+func (s *stubStore) ListTransactions(_ context.Context, f TransactionFilter) ([]TransactionSummary, error) {
+	out := []TransactionSummary{}
+	for _, d := range s.trxs {
+		if f.ShiftID > 0 && d.ShiftID != f.ShiftID {
+			continue
+		}
+		if f.Status != "" && d.Status != f.Status {
+			continue
+		}
+		if f.Search != "" && !strings.Contains(strings.ToUpper(d.ReceiptNo), strings.ToUpper(strings.TrimSpace(f.Search))) {
+			continue
+		}
+		out = append(out, d.TransactionSummary)
+	}
+	return out, nil
+}
+func (s *stubStore) GetTransactionDetail(_ context.Context, id int64) (TransactionDetail, error) {
+	d, ok := s.trxs[id]
+	if !ok {
+		return TransactionDetail{}, ErrNotFound
+	}
+	return d, nil
+}
+func (s *stubStore) VoidTransaction(_ context.Context, id, approvedBy int64, reason string) (VoidTransactionResult, error) {
+	d, ok := s.trxs[id]
+	if !ok {
+		return VoidTransactionResult{}, ErrNotFound
+	}
+	if d.Status != "COMPLETED" || len(d.Returns) > 0 {
+		return VoidTransactionResult{}, ErrInvalidTransactionStatus
+	}
+	now := time.Now()
+	d.Status = "VOIDED"
+	d.VoidedBy = &approvedBy
+	d.VoidedAt = &now
+	d.VoidReason = &reason
+	for _, it := range d.Items {
+		p := s.products[it.ProductID]
+		p.StockQty += it.Qty
+		s.products[it.ProductID] = p
+	}
+	s.trxs[id] = d
+	return VoidTransactionResult{TransactionID: id, ReceiptNo: d.ReceiptNo, Status: "VOIDED", ApprovedBy: approvedBy, Reason: reason}, nil
+}
+func (s *stubStore) ReturnTransaction(_ context.Context, id, approvedBy, processedBy int64, req ReturnTransactionRequest) (ReturnTransactionResult, error) {
+	d, ok := s.trxs[id]
+	if !ok {
+		return ReturnTransactionResult{}, ErrNotFound
+	}
+	if d.Status != "COMPLETED" {
+		return ReturnTransactionResult{}, ErrInvalidTransactionStatus
+	}
+	var refund int64
+	for _, ri := range req.Items {
+		found := false
+		for i := range d.Items {
+			if d.Items[i].ProductID == ri.ProductID {
+				found = true
+				if d.Items[i].ReturnedQty+ri.Qty > d.Items[i].Qty {
+					return ReturnTransactionResult{}, ErrInvalidMovement
+				}
+				d.Items[i].ReturnedQty += ri.Qty
+				refund += (d.Items[i].Subtotal * ri.Qty) / d.Items[i].Qty
+				p := s.products[ri.ProductID]
+				p.StockQty += ri.Qty
+				s.products[ri.ProductID] = p
+				break
+			}
+		}
+		if !found {
+			return ReturnTransactionResult{}, ErrNotFound
+		}
+	}
+	allReturned := true
+	for _, it := range d.Items {
+		if it.ReturnedQty < it.Qty {
+			allReturned = false
+		}
+	}
+	d.ReturnedAmount += refund
+	retID := int64(len(d.Returns) + 1)
+	d.Returns = append(d.Returns, TransactionReturnRecord{
+		ID: retID, ApprovedBy: approvedBy, ApprovedByName: "Approver", ProcessedBy: processedBy,
+		RefundAmount: refund, Reason: req.Reason, CreatedAt: time.Now(),
+	})
+	if allReturned {
+		d.Status = "REFUNDED"
+	}
+	s.trxs[id] = d
+	return ReturnTransactionResult{
+		ReturnID: retID, TransactionID: id, ReceiptNo: d.ReceiptNo, RefundAmount: refund,
+		Status: d.Status, ApprovedBy: approvedBy, Reason: req.Reason,
+	}, nil
 }
 func (s *stubStore) RecordStockMovement(_ context.Context, userID int64, req StockMovementRequest) (StockMovementResult, error) {
 	p, ok := s.products[req.ProductID]
@@ -285,7 +429,8 @@ func TestPOSHandlers(t *testing.T) {
 
 	r := gin.New()
 	store := newStubStore()
-	NewHandler(store).RegisterRoutes(r.Group("/api/v1"), tm)
+	authStore := newStubAuthStore()
+	NewHandler(store, authStore).RegisterRoutes(r.Group("/api/v1"), tm)
 
 	doReq := func(method, path, token, idemKey string, payload any) *httptest.ResponseRecorder {
 		var body bytes.Buffer
@@ -478,5 +623,76 @@ func TestPOSHandlers(t *testing.T) {
 		if rec := doReq(http.MethodGet, p, adminTok, "", nil); rec.Code != http.StatusOK {
 			t.Fatalf("admin GET %s: got %d, want 200 (%s)", p, rec.Code, rec.Body.String())
 		}
+	}
+
+	// 6. Transaction History, Void/Return & Supervisor PIN Override
+	if rec := doReq(http.MethodGet, "/api/v1/transactions?shift_id=12&search=INV-TEST", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("list transactions: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(http.MethodGet, "/api/v1/transactions/9001", cashierTok, "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("get transaction detail: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// Cashier void without override -> 403
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/void", cashierTok, "", map[string]any{"reason": "Salah scan"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier void without override: got %d, want 403", rec.Code)
+	}
+	// Cashier void with wrong PIN -> 401
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/void", cashierTok, "", map[string]any{"reason": "Salah scan", "supervisor_username": "spv01", "supervisor_pin": "999999"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("cashier void wrong pin: got %d, want 401", rec.Code)
+	}
+	// Cashier void with cashier credentials -> 403
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/void", cashierTok, "", map[string]any{"reason": "Salah scan", "supervisor_username": "kasir01", "supervisor_pin": "123456"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("cashier void non-spv override: got %d, want 403", rec.Code)
+	}
+
+	// Partial & full return on trx 9001 with supervisor override
+	stockBeforeRet := store.products[101].StockQty
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/return", cashierTok, "", map[string]any{
+		"reason": "Rusak 1", "supervisor_username": "spv01", "supervisor_pin": "222222",
+		"items": []map[string]any{{"product_id": 101, "qty": 1}},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("partial return with override: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if store.products[101].StockQty != stockBeforeRet+1 {
+		t.Fatalf("stock after partial return = %d, want %d", store.products[101].StockQty, stockBeforeRet+1)
+	}
+	if store.trxs[9001].Status != "COMPLETED" {
+		t.Fatalf("status after partial return = %s, want COMPLETED", store.trxs[9001].Status)
+	}
+	// Over-return -> 400
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/return", spvTok, "", map[string]any{
+		"reason": "Kelebihan",
+		"items":  []map[string]any{{"product_id": 101, "qty": 2}},
+	}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("over return: got %d, want 400", rec.Code)
+	}
+	// Void after return exists -> 409
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/void", spvTok, "", map[string]any{"reason": "Telat void"}); rec.Code != http.StatusConflict {
+		t.Fatalf("void after return: got %d, want 409", rec.Code)
+	}
+	// Supervisor direct remaining return -> REFUNDED
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9001/return", spvTok, "", map[string]any{
+		"reason": "Retur sisa",
+		"items":  []map[string]any{{"product_id": 101, "qty": 1}},
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("full remaining return: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if store.trxs[9001].Status != "REFUNDED" {
+		t.Fatalf("status after full return = %s, want REFUNDED", store.trxs[9001].Status)
+	}
+
+	// Cashier void with valid supervisor override on trx 9002 (created by goodCouponChk)
+	stockBeforeVoid := store.products[101].StockQty
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9002/void", cashierTok, "", map[string]any{
+		"reason": "Batal beli", "supervisor_username": "spv01", "supervisor_pin": "222222",
+	}); rec.Code != http.StatusOK {
+		t.Fatalf("cashier void valid override: got %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+	if store.products[101].StockQty != stockBeforeVoid+2 {
+		t.Fatalf("stock after void = %d, want %d", store.products[101].StockQty, stockBeforeVoid+2)
+	}
+	if rec := doReq(http.MethodPost, "/api/v1/transactions/9002/void", adminTok, "", map[string]any{"reason": "Double void"}); rec.Code != http.StatusConflict {
+		t.Fatalf("double void: got %d, want 409", rec.Code)
 	}
 }

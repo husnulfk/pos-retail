@@ -24,6 +24,10 @@ type Store interface {
 	SyncCatalog(ctx context.Context, updatedSince *time.Time, limit int) ([]Product, error)
 
 	Checkout(ctx context.Context, idempotencyKey string, cashierID int64, req CheckoutRequest) (CheckoutResult, error)
+	ListTransactions(ctx context.Context, filter TransactionFilter) ([]TransactionSummary, error)
+	GetTransactionDetail(ctx context.Context, id int64) (TransactionDetail, error)
+	VoidTransaction(ctx context.Context, id, approvedBy int64, reason string) (VoidTransactionResult, error)
+	ReturnTransaction(ctx context.Context, id, approvedBy, processedBy int64, req ReturnTransactionRequest) (ReturnTransactionResult, error)
 
 	RecordStockMovement(ctx context.Context, userID int64, req StockMovementRequest) (StockMovementResult, error)
 	ListStockMovements(ctx context.Context, productID int64, movementType string, limit int) ([]StockMovement, error)
@@ -241,6 +245,169 @@ func (s *OracleStore) Checkout(ctx context.Context, idempotencyKey string, cashi
 	}
 	res.IsReplay = isReplay == 1
 	return res, nil
+}
+
+func (s *OracleStore) ListTransactions(ctx context.Context, f TransactionFilter) ([]TransactionSummary, error) {
+	limit := clampLimit(f.Limit, 50, 200)
+	var (
+		conds []string
+		args  []any
+	)
+	if f.From != nil {
+		args = append(args, *f.From)
+		conds = append(conds, fmt.Sprintf("t.created_at >= :%d", len(args)))
+	}
+	if f.To != nil {
+		args = append(args, *f.To)
+		conds = append(conds, fmt.Sprintf("t.created_at < :%d", len(args)))
+	}
+	if f.ShiftID > 0 {
+		args = append(args, f.ShiftID)
+		conds = append(conds, fmt.Sprintf("t.shift_id = :%d", len(args)))
+	}
+	if st := strings.ToUpper(strings.TrimSpace(f.Status)); st != "" {
+		args = append(args, st)
+		conds = append(conds, fmt.Sprintf("t.status = :%d", len(args)))
+	}
+	if q := strings.TrimSpace(f.Search); q != "" {
+		args = append(args, "%"+strings.ToUpper(q)+"%")
+		conds = append(conds, fmt.Sprintf("UPPER(t.receipt_no) LIKE :%d", len(args)))
+	}
+
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT t.id, t.receipt_no, t.shift_id, t.cashier_id, u.full_name AS cashier_name,
+		       t.subtotal_amount, t.discount_amount, t.tax_amount, t.rounding_amount,
+		       t.total_amount, t.paid_amount, t.change_amount, t.payment_method, t.status,
+		       NVL((SELECT SUM(r.refund_amount) FROM transaction_returns r WHERE r.transaction_id = t.id), 0) AS returned_amount,
+		       t.voided_by, t.voided_at, t.void_reason, t.notes, t.created_at
+		  FROM transactions t
+		  JOIN users u ON u.id = t.cashier_id
+		  %s
+		 ORDER BY t.created_at DESC, t.id DESC
+		 FETCH FIRST :%d ROWS ONLY`, where, len(args))
+
+	var rows []TransactionSummary
+	if err := s.db.SelectContext(ctx, &rows, query, args...); err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		rows = []TransactionSummary{}
+	}
+	return rows, nil
+}
+
+func (s *OracleStore) GetTransactionDetail(ctx context.Context, id int64) (TransactionDetail, error) {
+	var header TransactionSummary
+	err := s.db.GetContext(ctx, &header, `
+		SELECT t.id, t.receipt_no, t.shift_id, t.cashier_id, u.full_name AS cashier_name,
+		       t.subtotal_amount, t.discount_amount, t.tax_amount, t.rounding_amount,
+		       t.total_amount, t.paid_amount, t.change_amount, t.payment_method, t.status,
+		       NVL((SELECT SUM(r.refund_amount) FROM transaction_returns r WHERE r.transaction_id = t.id), 0) AS returned_amount,
+		       t.voided_by, t.voided_at, t.void_reason, t.notes, t.created_at
+		  FROM transactions t
+		  JOIN users u ON u.id = t.cashier_id
+		 WHERE t.id = :1`, id)
+	if err == sql.ErrNoRows {
+		return TransactionDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return TransactionDetail{}, err
+	}
+
+	var items []TransactionItem
+	if err := s.db.SelectContext(ctx, &items, `
+		SELECT ti.id, ti.product_id, ti.product_name_snapshot, ti.qty,
+		       NVL((SELECT SUM(tri.qty)
+		              FROM transaction_return_items tri
+		             WHERE tri.transaction_id = ti.transaction_id
+		               AND tri.product_id = ti.product_id), 0) AS returned_qty,
+		       ti.unit_price_snapshot, ti.discount_amount, ti.tax_amount, ti.subtotal
+		  FROM transaction_items ti
+		 WHERE ti.transaction_id = :1
+		 ORDER BY ti.id ASC`, id); err != nil {
+		return TransactionDetail{}, err
+	}
+	if items == nil {
+		items = []TransactionItem{}
+	}
+
+	var returns []TransactionReturnRecord
+	if err := s.db.SelectContext(ctx, &returns, `
+		SELECT r.id, r.approved_by, u.full_name AS approved_by_name, r.processed_by,
+		       r.refund_amount, r.reason, r.created_at
+		  FROM transaction_returns r
+		  JOIN users u ON u.id = r.approved_by
+		 WHERE r.transaction_id = :1
+		 ORDER BY r.created_at DESC, r.id DESC`, id); err != nil {
+		return TransactionDetail{}, err
+	}
+	if returns == nil {
+		returns = []TransactionReturnRecord{}
+	}
+
+	return TransactionDetail{
+		TransactionSummary: header,
+		Items:              items,
+		Returns:            returns,
+	}, nil
+}
+
+func (s *OracleStore) VoidTransaction(ctx context.Context, id, approvedBy int64, reason string) (VoidTransactionResult, error) {
+	var receiptNo string
+	_, err := s.db.ExecContext(ctx,
+		`BEGIN sp_transaction_void(:1, :2, :3, :4); END;`,
+		id, approvedBy, strings.TrimSpace(reason),
+		go_ora.Out{Dest: &receiptNo, Size: 64},
+	)
+	if err != nil {
+		return VoidTransactionResult{}, mapOracleErr(err)
+	}
+	return VoidTransactionResult{
+		TransactionID: id,
+		ReceiptNo:     receiptNo,
+		Status:        "VOIDED",
+		ApprovedBy:    approvedBy,
+		Reason:        strings.TrimSpace(reason),
+	}, nil
+}
+
+func (s *OracleStore) ReturnTransaction(ctx context.Context, id, approvedBy, processedBy int64, req ReturnTransactionRequest) (ReturnTransactionResult, error) {
+	itemsJSON, err := json.Marshal(req.Items)
+	if err != nil {
+		return ReturnTransactionResult{}, fmt.Errorf("marshal return items: %w", err)
+	}
+
+	var (
+		returnID     int64
+		receiptNo    string
+		refundAmount int64
+		newStatus    string
+	)
+	_, err = s.db.ExecContext(ctx,
+		`BEGIN sp_transaction_return(:1, :2, :3, :4, :5, :6, :7, :8, :9); END;`,
+		id, approvedBy, processedBy, strings.TrimSpace(req.Reason), string(itemsJSON),
+		sql.Out{Dest: &returnID},
+		go_ora.Out{Dest: &receiptNo, Size: 64},
+		sql.Out{Dest: &refundAmount},
+		go_ora.Out{Dest: &newStatus, Size: 32},
+	)
+	if err != nil {
+		return ReturnTransactionResult{}, mapOracleErr(err)
+	}
+	return ReturnTransactionResult{
+		ReturnID:      returnID,
+		TransactionID: id,
+		ReceiptNo:     receiptNo,
+		RefundAmount:  refundAmount,
+		Status:        newStatus,
+		ApprovedBy:    approvedBy,
+		Reason:        strings.TrimSpace(req.Reason),
+	}, nil
 }
 
 func (s *OracleStore) RecordStockMovement(ctx context.Context, userID int64, req StockMovementRequest) (StockMovementResult, error) {
@@ -503,6 +670,8 @@ func mapOracleErr(err error) error {
 		return ErrNotFound
 	case strings.Contains(msg, "ORA-20014"):
 		return ErrInvalidMovement
+	case strings.Contains(msg, "ORA-20015"):
+		return ErrInvalidTransactionStatus
 	case strings.Contains(msg, "ORA-00001"):
 		return ErrConflict
 	default:

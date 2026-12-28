@@ -46,7 +46,7 @@ func NewRouter(db Pinger, authStore auth.Store, posStore pos.Store, tokens *auth
 	}
 
 	if posStore != nil && tokens != nil {
-		pos.NewHandler(posStore).RegisterRoutes(v1, tokens)
+		pos.NewHandler(posStore, authStore).RegisterRoutes(v1, tokens)
 	}
 
 	return r

@@ -9,6 +9,7 @@ import { PaymentModal } from './components/PaymentModal'
 import { ProductSearchModal } from './components/ProductSearchModal'
 import { PromoManagerModal } from './components/PromoManagerModal'
 import { ReportsModal } from './components/ReportsModal'
+import { TransactionHistoryModal } from './components/TransactionHistoryModal'
 import {
   findByBarcodeSync,
   hasProductInCatalog,
@@ -98,6 +99,7 @@ function PosWorkspace({
   const [paymentOpen, setPaymentOpen] = useState(false)
   const [promoOpen, setPromoOpen] = useState(false)
   const [reportsOpen, setReportsOpen] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [activePromos, setActivePromos] = useState<Promotion[]>([])
   const [couponDraft, setCouponDraft] = useState(couponCode)
   const [activeShift, setActiveShift] = useState<CashierShift | null>(null)
@@ -119,6 +121,7 @@ function PosWorkspace({
     paymentOpen ||
     promoOpen ||
     reportsOpen ||
+    historyOpen ||
     shiftModalOpen ||
     cashMovementOpen ||
     closingShift !== null
@@ -491,6 +494,13 @@ function PosWorkspace({
               Buka Shift
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="h-10 rounded-full border border-md-outline-variant bg-md-surface-container-lowest px-4 text-xs font-medium text-md-on-surface transition-colors hover:bg-md-surface-container"
+          >
+            Riwayat
+          </button>
           {(user?.role === 'ADMIN' || user?.role === 'SUPERVISOR') && (
             <button
               type="button"
@@ -1022,6 +1032,14 @@ function PosWorkspace({
 
       {reportsOpen && (
         <ReportsModal onClose={() => setReportsOpen(false)} />
+      )}
+
+      {historyOpen && (
+        <TransactionHistoryModal
+          activeShift={activeShift}
+          onClose={() => setHistoryOpen(false)}
+          onMutated={(text) => setFeedback({ tone: 'info', text })}
+        />
       )}
 
       {shiftModalOpen && (

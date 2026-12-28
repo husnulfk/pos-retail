@@ -12,8 +12,9 @@ var (
 	ErrInsufficientStock   = errors.New("insufficient stock")
 	ErrInsufficientPayment = errors.New("insufficient payment")
 	ErrInvalidMovement     = errors.New("invalid stock movement")
-	ErrInvalidCoupon       = errors.New("invalid or expired coupon")
-	ErrInvalidPromotion    = errors.New("invalid promotion")
+	ErrInvalidCoupon            = errors.New("invalid or expired coupon")
+	ErrInvalidPromotion         = errors.New("invalid promotion")
+	ErrInvalidTransactionStatus = errors.New("invalid transaction status")
 )
 
 const (
@@ -358,4 +359,100 @@ type PeakCashierReport struct {
 	PeakHour      *int                    `json:"peak_hour"`
 	HourlyTraffic []HourlyTrafficRow      `json:"hourly_traffic"`
 	Cashiers      []CashierPerformanceRow `json:"cashiers"`
+}
+
+type TransactionFilter struct {
+	From    *time.Time
+	To      *time.Time
+	ShiftID int64
+	Status  string
+	Search  string
+	Limit   int
+}
+
+type TransactionSummary struct {
+	ID             int64      `db:"ID" json:"id"`
+	ReceiptNo      string     `db:"RECEIPT_NO" json:"receipt_no"`
+	ShiftID        int64      `db:"SHIFT_ID" json:"shift_id"`
+	CashierID      int64      `db:"CASHIER_ID" json:"cashier_id"`
+	CashierName    string     `db:"CASHIER_NAME" json:"cashier_name"`
+	SubtotalAmount int64      `db:"SUBTOTAL_AMOUNT" json:"subtotal_amount"`
+	DiscountAmount int64      `db:"DISCOUNT_AMOUNT" json:"discount_amount"`
+	TaxAmount      int64      `db:"TAX_AMOUNT" json:"tax_amount"`
+	RoundingAmount int64      `db:"ROUNDING_AMOUNT" json:"rounding_amount"`
+	TotalAmount    int64      `db:"TOTAL_AMOUNT" json:"total_amount"`
+	PaidAmount     int64      `db:"PAID_AMOUNT" json:"paid_amount"`
+	ChangeAmount   int64      `db:"CHANGE_AMOUNT" json:"change_amount"`
+	PaymentMethod  string     `db:"PAYMENT_METHOD" json:"payment_method"`
+	Status         string     `db:"STATUS" json:"status"`
+	ReturnedAmount int64      `db:"RETURNED_AMOUNT" json:"returned_amount"`
+	VoidedBy       *int64     `db:"VOIDED_BY" json:"voided_by"`
+	VoidedAt       *time.Time `db:"VOIDED_AT" json:"voided_at"`
+	VoidReason     *string    `db:"VOID_REASON" json:"void_reason"`
+	Notes          *string    `db:"NOTES" json:"notes"`
+	CreatedAt      time.Time  `db:"CREATED_AT" json:"created_at"`
+}
+
+type TransactionItem struct {
+	ID             int64  `db:"ID" json:"id"`
+	ProductID      int64  `db:"PRODUCT_ID" json:"product_id"`
+	ProductName    string `db:"PRODUCT_NAME_SNAPSHOT" json:"product_name"`
+	Qty            int64  `db:"QTY" json:"qty"`
+	ReturnedQty    int64  `db:"RETURNED_QTY" json:"returned_qty"`
+	UnitPrice      int64  `db:"UNIT_PRICE_SNAPSHOT" json:"unit_price"`
+	DiscountAmount int64  `db:"DISCOUNT_AMOUNT" json:"discount_amount"`
+	TaxAmount      int64  `db:"TAX_AMOUNT" json:"tax_amount"`
+	Subtotal       int64  `db:"SUBTOTAL" json:"subtotal"`
+}
+
+type TransactionReturnRecord struct {
+	ID             int64     `db:"ID" json:"id"`
+	ApprovedBy     int64     `db:"APPROVED_BY" json:"approved_by"`
+	ApprovedByName string    `db:"APPROVED_BY_NAME" json:"approved_by_name"`
+	ProcessedBy    int64     `db:"PROCESSED_BY" json:"processed_by"`
+	RefundAmount   int64     `db:"REFUND_AMOUNT" json:"refund_amount"`
+	Reason         string    `db:"REASON" json:"reason"`
+	CreatedAt      time.Time `db:"CREATED_AT" json:"created_at"`
+}
+
+type TransactionDetail struct {
+	TransactionSummary
+	Items   []TransactionItem         `json:"items"`
+	Returns []TransactionReturnRecord `json:"returns"`
+}
+
+type VoidTransactionRequest struct {
+	Reason             string `json:"reason" binding:"required"`
+	SupervisorUsername string `json:"supervisor_username"`
+	SupervisorPin      string `json:"supervisor_pin"`
+}
+
+type VoidTransactionResult struct {
+	TransactionID int64  `json:"id"`
+	ReceiptNo     string `json:"receipt_no"`
+	Status        string `json:"status"`
+	ApprovedBy    int64  `json:"approved_by"`
+	Reason        string `json:"reason"`
+}
+
+type ReturnItemRequest struct {
+	ProductID int64 `json:"product_id" binding:"required"`
+	Qty       int64 `json:"qty" binding:"required,gt=0"`
+}
+
+type ReturnTransactionRequest struct {
+	Items              []ReturnItemRequest `json:"items" binding:"required,min=1,dive"`
+	Reason             string              `json:"reason" binding:"required"`
+	SupervisorUsername string              `json:"supervisor_username"`
+	SupervisorPin      string              `json:"supervisor_pin"`
+}
+
+type ReturnTransactionResult struct {
+	ReturnID      int64  `json:"return_id"`
+	TransactionID int64  `json:"transaction_id"`
+	ReceiptNo     string `json:"receipt_no"`
+	RefundAmount  int64  `json:"refund_amount"`
+	Status        string `json:"status"`
+	ApprovedBy    int64  `json:"approved_by"`
+	Reason        string `json:"reason"`
 }
