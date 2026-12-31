@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"pos-retail/backend/internal/auth"
 	"pos-retail/backend/internal/db"
 	"pos-retail/backend/internal/pos"
@@ -23,6 +25,9 @@ func main() {
 	slog.SetDefault(logger)
 
 	loadDotEnv(".env")
+	if mode := strings.TrimSpace(os.Getenv("GIN_MODE")); mode != "" {
+		gin.SetMode(mode)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -63,6 +68,10 @@ func main() {
 		Addr:              ":" + port,
 		Handler:           server.NewRouter(oracleDB, authStore, posStore, tokens),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
